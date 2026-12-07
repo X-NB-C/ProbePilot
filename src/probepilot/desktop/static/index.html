@@ -327,8 +327,8 @@
       <div class="card">
         <div class="card-title">
           <span>📟 仪表实时采集与智能比对（UT61E+ / 示波器）</span>
-          <label style="font-size:11px;color:var(--muted);cursor:pointer;">
-            <input type="checkbox" id="chk-auto-poll" onchange="toggleAutoPoll()" /> 实时连采
+          <label style="font-size:11px;color:#86efac;cursor:pointer;">
+            <input type="checkbox" id="chk-auto-poll" checked onchange="toggleAutoPoll()" /> 实时刷新 (2.5Hz)
           </label>
         </div>
         <div class="lcd">
@@ -337,10 +337,10 @@
             <span id="lcd-mode">IDLE</span>
           </div>
           <div id="lcd-val" class="lcd-val">---.---</div>
-          <div id="lcd-sub" style="font-size:11px;color:#86efac;opacity:.85;">点击下方按钮实时采数，或一键回放真实异常场景</div>
+          <div id="lcd-sub" style="font-size:11px;color:#86efac;opacity:.85;">正在等待万用表实时数据...</div>
         </div>
         <div class="row" style="margin-bottom:8px;">
-          <button class="btn primary" onclick="measureLiveDmm()">⚡ 读取 UT61E+ 并比对</button>
+          <button class="btn primary" onclick="measureLiveDmm(true)">⚡ 锁定当前读数判定</button>
           <button class="btn green" onclick="simulateScenario('normal')">✅ 正常回放</button>
           <button class="btn red" onclick="simulateScenario('reverse')">⚠️ 防接反测试</button>
           <button class="btn amber" onclick="simulateScenario('short')">🔥 短路测试</button>
@@ -535,9 +535,13 @@ async function refreshStatus() {
   // UT61E+ status
   const dotDmm = document.getElementById('dot-dmm');
   const txtDmm = document.getElementById('txt-dmm');
+  appState.ut61eDetected = Boolean(s.ut61e.detected);
   if (s.ut61e.detected) {
     dotDmm.className = 'dot ok';
     txtDmm.textContent = 'UT61E+ 真机已接入';
+    if (document.getElementById('chk-auto-poll').checked && !appState.autoPollTimer) {
+      toggleAutoPoll();
+    }
   } else {
     dotDmm.className = 'dot warn';
     txtDmm.textContent = 'UT61E+ 未接入(Replay可用)';
@@ -1010,7 +1014,73 @@ async function highlightInEda(showPopup = true) {
   });
 })();
 
-async function measureLiveDmm() {
+let dmmPollInFlight = false;
+
+async function pollLiveLcdTick() {
+  if (dmmPollInFlight) return;
+  dmmPollInFlight = true;
+  try {
+    const res = await apiGet('/api/hil/ut61e/poll');
+    if (!res.ok || !res.connected || !res.reading) {
+      if (!res.connected) {
+        document.getElementById('lcd-mode').textContent = 'DISCONNECTED';
+        document.getElementById('lcd-sub').textContent = res.message || '未检测到 UT61E+';
+      }
+      return;
+    }
+    const r = res.reading;
+    const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    document.getElementById('lcd-inst').textContent = `${r.instrument}  ● LIVE ${now}`;
+    document.getElementById('lcd-mode').textContent = `${r.mode} · ${r.range_label || ''}`;
+    const valEl = document.getElementById('lcd-val');
+    valEl.textContent = r.overload ? `OL ${r.unit}` : `${r.display_raw} ${r.unit}`;
+
+    // Real-time non-intrusive live check against active step
+    if (appState.loaded && appState.loaded.plan && appState.loaded.plan.steps.length) {
+      const step = appState.loaded.plan.steps[appState.selectedStepIdx];
+      const exp = step.expected || {};
+      const v = r.value;
+      if (exp.metric === 'dc_voltage_v' && (r.mode === 'DCV' || r.mode === 'DCmV') && v !== null) {
+        const volts = r.mode === 'DCmV' ? v / 1000.0 : v;
+        const nom = exp.nominal;
+        if (nom !== undefined && nom > 0.5 && volts < -0.3) {
+          valEl.className = 'lcd-val danger';
+          document.getElementById('lcd-sub').textContent = `⚠️ 实时防接反告警！预期 +${nom}V，当前 ${volts.toFixed(3)}V`;
+          return;
+        }
+        if (exp.min !== undefined && exp.max !== undefined && volts >= exp.min && volts <= exp.max) {
+          valEl.className = 'lcd-val';
+          document.getElementById('lcd-sub').textContent = `✅ 实时命中预期范围 (${exp.min}V ~ ${exp.max}V)，可点击「锁定当前读数判定」记录通过`;
+          return;
+        }
+        valEl.className = 'lcd-val';
+        document.getElementById('lcd-sub').textContent = Math.abs(volts) < 0.05
+          ? `表笔待测中（目标：${step.red_probe ? step.red_probe.designator + '.' + (step.red_probe.pad || '1') : ''} 预期 ${nom ?? ''}V）`
+          : `实时测得 ${volts.toFixed(3)}V（目标 ${nom ?? ''}V）`;
+        return;
+      }
+      if (exp.metric === 'resistance_ohm' && (r.mode === 'OHM' || r.mode === 'CONT')) {
+        const ohms = r.overload ? 999999 : (r.unit.startsWith('M') ? v * 1e6 : (r.unit.startsWith('k') ? v * 1e3 : v));
+        if (!r.overload && ohms < (exp.min || 20)) {
+          valEl.className = 'lcd-val danger';
+          document.getElementById('lcd-sub').textContent = `⚠️ 实时短路告警！对地仅 ${r.display_raw} ${r.unit}，切勿上电！`;
+          return;
+        }
+        valEl.className = 'lcd-val';
+        document.getElementById('lcd-sub').textContent = `✅ 冷测阻值安全（${r.overload ? 'OL 高阻' : (r.display_raw + ' ' + r.unit)}）`;
+        return;
+      }
+    }
+    valEl.className = 'lcd-val';
+    document.getElementById('lcd-sub').textContent = `实时流采数中（${r.mode} ${r.range_label || ''}）`;
+  } catch (e) {
+    // ignore transient poll error
+  } finally {
+    dmmPollInFlight = false;
+  }
+}
+
+async function measureLiveDmm(explicitJudge = true) {
   if (!appState.loaded) { alert('请先加载工程'); return; }
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   const res = await apiPost('/api/hil/evaluate', {
@@ -1023,14 +1093,17 @@ async function measureLiveDmm() {
     return;
   }
   showHilCheck(res.check);
+  if (explicitJudge && !res.check.passed && ['reverse_polarity', 'short_circuit', 'under_voltage', 'over_voltage'].includes(res.check.verdict)) {
+    await runDiagnosis(res.check.verdict, step.net_name, step.target_designators[0], res.check.measured);
+  }
 }
 
 function toggleAutoPoll() {
   const on = document.getElementById('chk-auto-poll').checked;
   if (appState.autoPollTimer) { clearInterval(appState.autoPollTimer); appState.autoPollTimer = null; }
   if (on) {
-    measureLiveDmm();
-    appState.autoPollTimer = setInterval(measureLiveDmm, 1200);
+    pollLiveLcdTick();
+    appState.autoPollTimer = setInterval(pollLiveLcdTick, 400);
   }
 }
 
