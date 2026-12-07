@@ -1,0 +1,50 @@
+{"type": "DOCHEAD"}||{"docType": "PCB", "uuid": "pcb_1"}|
+{"type": "COMPONENT", "id": "pc_0"}||{"x": 15, "y": 40, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_0"}}|
+{"type": "ATTR"}||{"parentId": "pc_0", "key": "Designator", "value": "J1"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_0\", \"1\"]"}||{"padNet": "GND"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_0\", \"2\"]"}||{"padNet": "5V"}|
+{"type": "COMPONENT", "id": "pc_1"}||{"x": 38, "y": 55, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_1"}}|
+{"type": "ATTR"}||{"parentId": "pc_1", "key": "Designator", "value": "U1"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_1\", \"1\"]"}||{"padNet": "GND"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_1\", \"2\"]"}||{"padNet": "3V3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_1\", \"3\"]"}||{"padNet": "5V"}|
+{"type": "COMPONENT", "id": "pc_2"}||{"x": 28, "y": 55, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_2"}}|
+{"type": "ATTR"}||{"parentId": "pc_2", "key": "Designator", "value": "C1"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_2\", \"1\"]"}||{"padNet": "5V"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_2\", \"2\"]"}||{"padNet": "GND"}|
+{"type": "COMPONENT", "id": "pc_3"}||{"x": 50, "y": 55, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_3"}}|
+{"type": "ATTR"}||{"parentId": "pc_3", "key": "Designator", "value": "C2"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_3\", \"1\"]"}||{"padNet": "3V3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_3\", \"2\"]"}||{"padNet": "GND"}|
+{"type": "COMPONENT", "id": "pc_4"}||{"x": 58, "y": 52, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_4"}}|
+{"type": "ATTR"}||{"parentId": "pc_4", "key": "Designator", "value": "C3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_4\", \"1\"]"}||{"padNet": "3V3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_4\", \"2\"]"}||{"padNet": "GND"}|
+{"type": "COMPONENT", "id": "pc_5"}||{"x": 80, "y": 40, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_5"}}|
+{"type": "ATTR"}||{"parentId": "pc_5", "key": "Designator", "value": "U2"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_5\", \"1\"]"}||{"padNet": "3V3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_5\", \"2\"]"}||{"padNet": "LED_PC13"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_5\", \"23\"]"}||{"padNet": "GND"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_5\", \"34\"]"}||{"padNet": "SWDIO"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_5\", \"37\"]"}||{"padNet": "SWCLK"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_5\", \"7\"]"}||{"padNet": "NRST"}|
+{"type": "COMPONENT", "id": "pc_6"}||{"x": 102, "y": 48, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_6"}}|
+{"type": "ATTR"}||{"parentId": "pc_6", "key": "Designator", "value": "R1"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_6\", \"1\"]"}||{"padNet": "3V3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_6\", \"2\"]"}||{"padNet": "LED1_A"}|
+{"type": "COMPONENT", "id": "pc_7"}||{"x": 112, "y": 48, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_7"}}|
+{"type": "ATTR"}||{"parentId": "pc_7", "key": "Designator", "value": "LED1"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_7\", \"1\"]"}||{"padNet": "LED1_A"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_7\", \"2\"]"}||{"padNet": "LED_PC13"}|
+{"type": "COMPONENT", "id": "pc_8"}||{"x": 80, "y": 15, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_8"}}|
+{"type": "ATTR"}||{"parentId": "pc_8", "key": "Designator", "value": "J2"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_8\", \"1\"]"}||{"padNet": "3V3"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_8\", \"2\"]"}||{"padNet": "SWDIO"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_8\", \"3\"]"}||{"padNet": "SWCLK"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_8\", \"4\"]"}||{"padNet": "GND"}|
+{"type": "COMPONENT", "id": "pc_9"}||{"x": 52, "y": 66, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_9"}}|
+{"type": "ATTR"}||{"parentId": "pc_9", "key": "Designator", "value": "TP1"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_9\", \"1\"]"}||{"padNet": "3V3"}|
+{"type": "COMPONENT", "id": "pc_10"}||{"x": 38, "y": 20, "angle": 0, "layerId": 1, "attrs": {"Unique ID": "uid_10"}}|
+{"type": "ATTR"}||{"parentId": "pc_10", "key": "Designator", "value": "TP2"}|
+{"type": "PAD_NET", "id": "[\"PAD\", \"pc_10\", \"1\"]"}||{"padNet": "GND"}|

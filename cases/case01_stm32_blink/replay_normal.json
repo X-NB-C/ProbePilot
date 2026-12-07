@@ -1,0 +1,22 @@
+{
+  "scenario": "stm32_normal",
+  "title": "STM32 正常上电实测（3.31V + 1Hz 同步闪烁）",
+  "expected_verdict": "pass",
+  "dmm_readings": [
+    {
+      "instrument": "UNI-T UT61E+ (Replay)",
+      "mode": "DCV",
+      "value": 3.312,
+      "unit": "V",
+      "display_raw": "3.312"
+    }
+  ],
+  "scope_metrics": [
+    {
+      "instrument": "Tektronix TBS1102 (Replay)",
+      "channel": "CH1",
+      "vpp_mv": 14.2,
+      "vmean_v": 3.31
+    }
+  ]
+}

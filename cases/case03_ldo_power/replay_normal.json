@@ -1,0 +1,22 @@
+{
+  "scenario": "ldo_normal",
+  "title": "LDO 电源板正常输出实测（3.304V / 纹波 12.5mV）",
+  "expected_verdict": "pass",
+  "dmm_readings": [
+    {
+      "instrument": "UNI-T UT61E+ (Replay)",
+      "mode": "DCV",
+      "value": 3.304,
+      "unit": "V",
+      "display_raw": "3.304"
+    }
+  ],
+  "scope_metrics": [
+    {
+      "instrument": "Tektronix TBS1102 (Replay)",
+      "channel": "CH1",
+      "vpp_mv": 12.5,
+      "vmean_v": 3.304
+    }
+  ]
+}

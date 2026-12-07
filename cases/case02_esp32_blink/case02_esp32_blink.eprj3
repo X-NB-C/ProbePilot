@@ -1,0 +1,5 @@
+{
+  "name": "ESP32-S3 点灯与串口联调板",
+  "content": "ProbePilot 验证工程 2：USB 5V -> ME6211C33 -> ESP32-S3 (GPIO2 LED1) + CH340C 串口桥",
+  "version": "3.0"
+}

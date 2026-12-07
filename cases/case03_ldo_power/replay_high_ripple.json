@@ -1,0 +1,13 @@
+{
+  "scenario": "ldo_high_ripple",
+  "title": "LDO 异常场景：输出滤波电容虚焊导致纹波超标（Vpp = 88.4mV）",
+  "expected_verdict": "ripple_excessive",
+  "scope_metrics": [
+    {
+      "instrument": "Tektronix TBS1102 (Replay)",
+      "channel": "CH1",
+      "vpp_mv": 88.4,
+      "vmean_v": 3.27
+    }
+  ]
+}

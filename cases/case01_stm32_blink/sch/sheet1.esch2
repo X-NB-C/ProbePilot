@@ -1,0 +1,102 @@
+{"type": "DOCHEAD"}||{"docType": "SYMBOL", "uuid": "sym_1"}|
+{"type": "ATTR"}||{"parentId": "pin_1_1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR"}||{"parentId": "pin_1_1", "key": "Pin Name", "value": "GND"}|
+{"type": "ATTR"}||{"parentId": "pin_1_2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR"}||{"parentId": "pin_1_2", "key": "Pin Name", "value": "VOUT"}|
+{"type": "ATTR"}||{"parentId": "pin_1_3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR"}||{"parentId": "pin_1_3", "key": "Pin Name", "value": "VIN"}|
+{"type": "DOCHEAD"}||{"docType": "SYMBOL", "uuid": "sym_5"}|
+{"type": "ATTR"}||{"parentId": "pin_5_1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR"}||{"parentId": "pin_5_1", "key": "Pin Name", "value": "VDD"}|
+{"type": "ATTR"}||{"parentId": "pin_5_2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR"}||{"parentId": "pin_5_2", "key": "Pin Name", "value": "PC13"}|
+{"type": "ATTR"}||{"parentId": "pin_5_23", "key": "Pin Number", "value": "23"}|
+{"type": "ATTR"}||{"parentId": "pin_5_23", "key": "Pin Name", "value": "VSS"}|
+{"type": "ATTR"}||{"parentId": "pin_5_34", "key": "Pin Number", "value": "34"}|
+{"type": "ATTR"}||{"parentId": "pin_5_34", "key": "Pin Name", "value": "SWDIO"}|
+{"type": "ATTR"}||{"parentId": "pin_5_37", "key": "Pin Number", "value": "37"}|
+{"type": "ATTR"}||{"parentId": "pin_5_37", "key": "Pin Name", "value": "SWCLK"}|
+{"type": "ATTR"}||{"parentId": "pin_5_7", "key": "Pin Number", "value": "7"}|
+{"type": "ATTR"}||{"parentId": "pin_5_7", "key": "Pin Name", "value": "NRST"}|
+{"type": "DOCHEAD"}||{"docType": "SCH_PAGE", "uuid": "sch_page_1"}|
+{"type": "COMPONENT", "id": "sc_0"}||{"x": 75, "y": 200, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_0", "key": "Designator", "value": "J1"}|
+{"type": "ATTR"}||{"parentId": "sc_0", "key": "Unique ID", "value": "uid_0"}|
+{"type": "ATTR"}||{"parentId": "sc_0", "key": "Manufacturer Part", "value": "TYPE-C-16P"}|
+{"type": "ATTR"}||{"parentId": "sc_0", "key": "Supplier Part", "value": "C2765186"}|
+{"type": "ATTR"}||{"parentId": "sc_0", "key": "Supplier Footprint", "value": "USB-C-SMD"}|
+{"type": "ATTR"}||{"parentId": "sc_0", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "sc_1"}||{"x": 190, "y": 275, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "Designator", "value": "U1"}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "Unique ID", "value": "uid_1"}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "Manufacturer Part", "value": "AMS1117-3.3"}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "Supplier Part", "value": "C6186"}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "Supplier Footprint", "value": "SOT-223"}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "ATTR"}||{"parentId": "sc_1", "key": "Symbol", "value": "sym_1"}|
+{"type": "COMPONENT", "id": "sc_2"}||{"x": 140, "y": 275, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "Designator", "value": "C1"}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "Unique ID", "value": "uid_2"}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "Value", "value": "10uF 16V"}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "Supplier Part", "value": "C15850"}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "Supplier Footprint", "value": "0805"}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "ATTR"}||{"parentId": "sc_2", "key": "Voltage Rated", "value": "16V"}|
+{"type": "COMPONENT", "id": "sc_3"}||{"x": 250, "y": 275, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "Designator", "value": "C2"}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "Unique ID", "value": "uid_3"}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "Value", "value": "10uF 10V"}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "Supplier Part", "value": "C15850"}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "Supplier Footprint", "value": "0805"}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "ATTR"}||{"parentId": "sc_3", "key": "Voltage Rated", "value": "10V"}|
+{"type": "COMPONENT", "id": "sc_4"}||{"x": 290, "y": 260, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "Designator", "value": "C3"}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "Unique ID", "value": "uid_4"}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "Value", "value": "100nF 16V"}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "Supplier Part", "value": "C14663"}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "Supplier Footprint", "value": "0603"}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "ATTR"}||{"parentId": "sc_4", "key": "Voltage Rated", "value": "16V"}|
+{"type": "COMPONENT", "id": "sc_5"}||{"x": 400, "y": 200, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "Designator", "value": "U2"}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "Unique ID", "value": "uid_5"}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "Manufacturer Part", "value": "STM32F103C8T6"}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "Supplier Part", "value": "C8734"}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "Supplier Footprint", "value": "LQFP-48"}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "JLCPCB Part Class", "value": "Extended Part"}|
+{"type": "ATTR"}||{"parentId": "sc_5", "key": "Symbol", "value": "sym_5"}|
+{"type": "COMPONENT", "id": "sc_6"}||{"x": 510, "y": 240, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_6", "key": "Designator", "value": "R1"}|
+{"type": "ATTR"}||{"parentId": "sc_6", "key": "Unique ID", "value": "uid_6"}|
+{"type": "ATTR"}||{"parentId": "sc_6", "key": "Value", "value": "1kΩ"}|
+{"type": "ATTR"}||{"parentId": "sc_6", "key": "Supplier Part", "value": "C21190"}|
+{"type": "ATTR"}||{"parentId": "sc_6", "key": "Supplier Footprint", "value": "0603"}|
+{"type": "ATTR"}||{"parentId": "sc_6", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "sc_7"}||{"x": 560, "y": 240, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Designator", "value": "LED1"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Unique ID", "value": "uid_7"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Value", "value": "GREEN LED"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Manufacturer Part", "value": "19-217/GHC-YR1S2/3T"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Supplier Part", "value": "C72043"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Supplier Footprint", "value": "0603"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "ATTR"}||{"parentId": "sc_7", "key": "Description", "value": "Green SMD LED"}|
+{"type": "COMPONENT", "id": "sc_8"}||{"x": 400, "y": 75, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_8", "key": "Designator", "value": "J2"}|
+{"type": "ATTR"}||{"parentId": "sc_8", "key": "Unique ID", "value": "uid_8"}|
+{"type": "ATTR"}||{"parentId": "sc_8", "key": "Manufacturer Part", "value": "SWD-4P"}|
+{"type": "ATTR"}||{"parentId": "sc_8", "key": "Supplier Footprint", "value": "HDR-1x4"}|
+{"type": "ATTR"}||{"parentId": "sc_8", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "sc_9"}||{"x": 260, "y": 330, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_9", "key": "Designator", "value": "TP1"}|
+{"type": "ATTR"}||{"parentId": "sc_9", "key": "Unique ID", "value": "uid_9"}|
+{"type": "ATTR"}||{"parentId": "sc_9", "key": "Value", "value": "TP_3V3"}|
+{"type": "ATTR"}||{"parentId": "sc_9", "key": "Supplier Footprint", "value": "TP-1.2mm"}|
+{"type": "ATTR"}||{"parentId": "sc_9", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "sc_10"}||{"x": 190, "y": 100, "rotation": 0}|
+{"type": "ATTR"}||{"parentId": "sc_10", "key": "Designator", "value": "TP2"}|
+{"type": "ATTR"}||{"parentId": "sc_10", "key": "Unique ID", "value": "uid_10"}|
+{"type": "ATTR"}||{"parentId": "sc_10", "key": "Value", "value": "TP_GND"}|
+{"type": "ATTR"}||{"parentId": "sc_10", "key": "Supplier Footprint", "value": "TP-1.2mm"}|
+{"type": "ATTR"}||{"parentId": "sc_10", "key": "JLCPCB Part Class", "value": "Basic Part"}|

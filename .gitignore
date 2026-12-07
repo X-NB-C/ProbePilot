@@ -1,0 +1,38 @@
+# Python / Build
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Secrets & local user env (NEVER commit API keys or personal configs)
+.env
+.env.*
+*.key
+*.pem
+config.local.json
+llm_keys.json
+
+# Private strategy notes & local scratch
+_private_notes/
+_local_sandbox/
+_tmp/
+*.tmp
+*.log
+
+# Runtime artifacts & local browser profile
+.probepilot_profile/
+out/
+snapshots/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

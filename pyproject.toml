@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "probepilot"
+version = "0.1.0"
+description = "ProbePilot（智测领航）— 面向嘉立创EDA 的独立桌面 AI 硬件调试与实物联调副驾"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "X-NB-C", email = "nbx91998@gmail.com" }
+]
+keywords = ["easyeda", "lceda", "hardware-debug", "ai-agent", "hil", "stm32", "esp32", "multimeter", "oscilloscope"]
+dependencies = []
+
+[project.optional-dependencies]
+instruments = ["pyvisa>=1.14", "pyserial>=3.5"]
+desktop = ["pywebview>=5.0"]
+all = ["pyvisa>=1.14", "pyserial>=3.5", "pywebview>=5.0"]
+
+[project.scripts]
+probepilot = "probepilot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"probepilot.desktop" = ["static/*"]

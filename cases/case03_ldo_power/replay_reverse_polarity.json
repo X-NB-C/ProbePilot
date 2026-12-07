@@ -1,0 +1,14 @@
+{
+  "scenario": "ldo_reverse_polarity",
+  "title": "LDO 异常场景：表笔/电源接反（实测 -3.308V）",
+  "expected_verdict": "reverse_polarity",
+  "dmm_readings": [
+    {
+      "instrument": "UNI-T UT61E+ (Replay)",
+      "mode": "DCV",
+      "value": -3.308,
+      "unit": "V",
+      "display_raw": "-3.308"
+    }
+  ]
+}

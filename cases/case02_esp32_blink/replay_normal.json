@@ -1,0 +1,14 @@
+{
+  "scenario": "esp32_normal",
+  "title": "ESP32 正常供电与串口点灯实测",
+  "expected_verdict": "pass",
+  "dmm_readings": [
+    {
+      "instrument": "UNI-T UT61E+ (Replay)",
+      "mode": "DCV",
+      "value": 3.296,
+      "unit": "V",
+      "display_raw": "3.296"
+    }
+  ]
+}

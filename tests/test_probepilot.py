@@ -1,0 +1,157 @@
+"""Comprehensive unit and integration tests for ProbePilot."""
+
+from __future__ import annotations
+
+import json
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+from probepilot.agent.diagnoser import diagnose_hardware_issue
+from probepilot.agent.providers import list_supported_vendors
+from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
+from probepilot.desktop.server import create_server
+from probepilot.eda.parser import parse_eprj3
+from probepilot.hil.evaluator import evaluate_dmm_reading, evaluate_scope_metrics
+from probepilot.hil.models import DmmReading
+from probepilot.hil.replay import load_replay_fixture
+from probepilot.hil.ut61eplus import decode_ut61e_packet
+from probepilot.mcu.controller import control_mcu_led
+from probepilot.planner.testplan import generate_debug_plan
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CASES_DIR = REPO_ROOT / "cases"
+
+
+class TestProbePilotCore(unittest.TestCase):
+    def test_case01_stm32_parse_and_plan(self) -> None:
+        ir = parse_eprj3(CASES_DIR / "case01_stm32_blink")
+        self.assertIsNotNone(ir.topology)
+        assert ir.topology is not None
+        self.assertEqual(ir.topology.board_type, "stm32_board")
+        self.assertEqual(len(ir.topology.mcus), 1)
+        self.assertEqual(ir.topology.mcus[0].family, "stm32")
+        self.assertEqual(len(ir.topology.leds), 1)
+        self.assertEqual(ir.topology.leds[0].control_type, "mcu_gpio")
+        self.assertEqual(ir.topology.leds[0].mcu_pin_name, "PC13")
+        self.assertEqual(ir.topology.leds[0].active_level, "low")
+
+        plan = generate_debug_plan(ir)
+        phases = [s.phase for s in plan.steps]
+        self.assertIn("cold_check", phases)
+        self.assertIn("power_check", phases)
+        self.assertIn("ripple_check", phases)
+        self.assertIn("mcu_control", phases)
+
+    def test_case02_esp32_parse_and_bom_substitute(self) -> None:
+        ir = parse_eprj3(CASES_DIR / "case02_esp32_blink")
+        assert ir.topology is not None
+        self.assertEqual(ir.topology.board_type, "esp32_board")
+        self.assertEqual(ir.topology.leds[0].mcu_pin_name, "GPIO2")
+        self.assertEqual(ir.topology.leds[0].active_level, "high")
+
+        bv = verify_board_design_and_bom(ir)
+        self.assertGreaterEqual(bv["summary"]["total_checks"], 2)
+
+        sub = find_hard_constraint_substitutes("ME6211C33M5G-N", require_pin_compatible=True)
+        self.assertTrue(sub["reference_found"])
+        mpns = [c["mpn"] for c in sub["candidates"]]
+        self.assertIn("RT9013-33GB", mpns)
+        self.assertIn("AP2112K-3.3TRG1", mpns)
+        # SOT-223 AMS1117 must be rejected by Pin-to-Pin hard constraint
+        self.assertNotIn("AMS1117-3.3", mpns)
+
+    def test_case03_ldo_anti_reverse_and_ripple_replay(self) -> None:
+        ir = parse_eprj3(CASES_DIR / "case03_ldo_power")
+        assert ir.topology is not None
+        self.assertEqual(ir.topology.board_type, "ldo_power_board")
+        plan = generate_debug_plan(ir)
+        step_3v3 = next(s for s in plan.steps if s.phase == "power_check" and s.net_name == "3V3")
+        step_rip = next(s for s in plan.steps if s.phase == "ripple_check")
+
+        # Normal pass
+        fx_ok = load_replay_fixture(CASES_DIR / "case03_ldo_power" / "replay_normal.json")
+        chk_ok = evaluate_dmm_reading(fx_ok["dmm_readings"][0], step_3v3.expected, step_3v3.step_id)
+        self.assertTrue(chk_ok.passed)
+        self.assertEqual(chk_ok.verdict, "pass")
+
+        # Anti-reverse polarity critical block
+        fx_rev = load_replay_fixture(CASES_DIR / "case03_ldo_power" / "replay_reverse_polarity.json")
+        chk_rev = evaluate_dmm_reading(fx_rev["dmm_readings"][0], step_3v3.expected, step_3v3.step_id)
+        self.assertFalse(chk_rev.passed)
+        self.assertEqual(chk_rev.verdict, "reverse_polarity")
+        self.assertEqual(chk_rev.severity, "critical")
+
+        # High ripple detection
+        fx_rip = load_replay_fixture(CASES_DIR / "case03_ldo_power" / "replay_high_ripple.json")
+        chk_rip = evaluate_scope_metrics(fx_rip["scope_metrics"][0], step_rip.expected, step_rip.step_id)
+        self.assertFalse(chk_rip.passed)
+        self.assertEqual(chk_rip.verdict, "ripple_excessive")
+
+    def test_short_circuit_and_ut61e_packet_decode(self) -> None:
+        # Synthetic valid UT61E+ DCV packet: AB CD 10 02 30 " 3.305 "
+        raw = bytes([0x00, 0x13, 0xAB, 0xCD, 0x10, 0x02, 0x30]) + b" 3.305 " + bytes(51)
+        reading = decode_ut61e_packet(raw)
+        self.assertIsNotNone(reading)
+        assert reading is not None
+        self.assertEqual(reading.mode, "DCV")
+        self.assertAlmostEqual(reading.value or 0.0, 3.305, places=3)
+
+        short_r = DmmReading("UNI-T UT61E+", "OHM", 1.2, "Ω", "1.2", source="replay")
+        chk = evaluate_dmm_reading(short_r, {"metric": "resistance_ohm", "min": 20.0, "unit": "Ω"}, "STEP_01")
+        self.assertFalse(chk.passed)
+        self.assertEqual(chk.verdict, "short_circuit")
+
+    def test_mcu_control_and_visual_mismatch_diagnosis(self) -> None:
+        r1 = control_mcu_led("stm32", "PC13", mode="blink", freq_hz=1.0, active_level="low")
+        self.assertTrue(r1.ok)
+        self.assertIn("0x40011010", r1.wire_command)
+
+        r2 = control_mcu_led("esp32", "GPIO2", mode="blink", freq_hz=1.0, active_level="high")
+        self.assertTrue(r2.ok)
+        self.assertIn("PP:LED:GPIO2:BLINK", r2.wire_command)
+
+        ir = parse_eprj3(CASES_DIR / "case01_stm32_blink")
+        diag = diagnose_hardware_issue(ir, symptom="led_always_off", target_designator="LED1")
+        self.assertEqual(diag.fault_class, "led_wiring_or_solder")
+        self.assertIn("LED1", diag.highlight_designators)
+        self.assertIn("R1", diag.highlight_designators)
+        self.assertGreaterEqual(len(diag.probe_checklist), 3)
+
+    def test_multi_vendor_presets_cover_10_plus_vendors(self) -> None:
+        vendors = list_supported_vendors()
+        self.assertGreaterEqual(len(vendors), 10)
+        ids = {v["vendor_id"] for v in vendors}
+        for required in ("deepseek", "qwen", "glm", "kimi", "doubao", "minimax", "hunyuan", "gemini", "claude", "openai"):
+            self.assertIn(required, ids)
+
+    def test_desktop_http_api_roundtrip(self) -> None:
+        srv = create_server(host="127.0.0.1", port=0, workspace_root=REPO_ROOT)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/api/status", timeout=8) as resp:
+                status = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(status["ok"])
+            self.assertEqual(len(status["builtin_cases"]), 3)
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/project/load",
+                data=json.dumps({"path": str(CASES_DIR / "case01_stm32_blink")}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=8) as resp:
+                loaded = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(loaded["ok"])
+            self.assertEqual(loaded["summary"]["board_type"], "stm32_board")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

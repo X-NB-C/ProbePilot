@@ -1,0 +1,5 @@
+{
+  "name": "STM32F103C8T6 最小系统点灯调试板",
+  "content": "ProbePilot 验证工程 1：USB 5V -> AMS1117-3.3 -> STM32F103C8T6 (PC13 LED1) + SWD 调试接口",
+  "version": "3.0"
+}

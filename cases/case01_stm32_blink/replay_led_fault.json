@@ -1,0 +1,15 @@
+{
+  "scenario": "stm32_led_reversed",
+  "title": "STM32 故障场景：LED1 焊反导致实物常灭",
+  "expected_verdict": "pass",
+  "mcu_symptom": "led_always_off",
+  "dmm_readings": [
+    {
+      "instrument": "UNI-T UT61E+ (Replay)",
+      "mode": "DCV",
+      "value": 3.305,
+      "unit": "V",
+      "display_raw": "3.305"
+    }
+  ]
+}

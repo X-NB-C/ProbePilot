@@ -1,0 +1,5 @@
+{
+  "name": "无MCU独立 LDO 5V转3.3V 稳压电源板",
+  "content": "ProbePilot 验证工程 3：纯硬件 5V -> ME6211C33 -> 3.3V LDO 电源板，用于验证防接反、对地短路、纹波超标与平替",
+  "version": "3.0"
+}
