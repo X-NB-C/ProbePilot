@@ -192,6 +192,59 @@ class EasyEdaCliClient:
                     return sid, True
         return None, False
 
+    def dump_live_session_board(self, session_id: str) -> dict[str, Any]:
+        """Extract all PCB components, attributes, and exact pad coordinates/nets directly from a live EasyEDA Pro session."""
+        js_code = """
+const proj = (await eda.dmt_Project.getCurrentProjectInfo?.()) || {};
+const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+if (!boards.length || !boards[0]?.pcb?.uuid) {
+  return { ok: false, reason: '当前打开的工程中未找到 PCB 文档' };
+}
+await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+const out = [];
+for (const c of comps) {
+  const pid = c.getState_PrimitiveId?.() || '';
+  const des = String(c.getState_Designator?.() || '').trim();
+  if (!des) continue;
+  let pins = [];
+  try {
+    const rawPins = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(pid)) || [];
+    pins = rawPins.map(p => ({
+      padId: p.getState_PrimitiveId?.() || '',
+      padNumber: String(p.getState_PadNumber?.() || ''),
+      net: String(p.getState_Net?.() || ''),
+      x: p.getState_X?.(),
+      y: p.getState_Y?.(),
+    }));
+  } catch (e) {}
+  out.push({
+    pid,
+    designator: des,
+    uniqueId: c.getState_UniqueId?.() || '',
+    x: c.getState_X?.(),
+    y: c.getState_Y?.(),
+    angle: c.getState_Rotation?.() || 0,
+    layer: c.getState_Layer?.() || 1,
+    manufacturer: c.getState_Manufacturer?.() || '',
+    mpn: c.getState_ManufacturerId?.() || '',
+    lcsc: c.getState_SupplierId?.() || '',
+    addIntoBom: c.getState_AddIntoBom ? Boolean(c.getState_AddIntoBom()) : true,
+    other: c.getState_OtherProperty?.() || {},
+    pins,
+  });
+}
+return {
+  ok: true,
+  project_name: boards[0]?.name || proj.friendlyName || proj.name || 'EasyEDA Live Board',
+  components: out,
+};
+"""
+        res = self.invoke(session_id, js_code, timeout_ms=30000)
+        if not res.ok or not isinstance(res.value, dict) or not res.value.get("ok"):
+            return {"ok": False, "reason": str(res.error or (res.value if isinstance(res.value, dict) else "读取实时工程失败"))}
+        return res.value
+
     def highlight_designators_in_eda(
         self,
         project_path: str | Path,
@@ -199,28 +252,36 @@ class EasyEdaCliClient:
         red_probe: dict[str, Any] | None = None,
         black_probe: dict[str, Any] | None = None,
         keep_open: bool = True,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
-        """Select, zoom, and draw native EasyEDA Pro red indicator markers on the real PCB canvas."""
-        norm_path = Path(project_path).resolve()
-        session_id, reused = self._find_matching_session(norm_path)
-
+        """Select, zoom, and draw native EasyEDA Pro red/cyan pad markers on the real PCB canvas."""
+        reused = bool(session_id)
         if not session_id:
-            if not str(norm_path).isascii() or " " in str(norm_path):
-                return {
-                    "ok": False,
-                    "reason": "该工程尚未在嘉立创EDA中打开且路径含中文/空格。请先在嘉立创EDA专业版中打开此工程，再点击联动高亮即可实时定位！",
-                    "designators": designators,
-                }
-            opened = self.open_project(norm_path, headless=False)
-            if not opened.ok or not isinstance(opened.value, dict):
-                return {
-                    "ok": False,
-                    "reason": f"无法通过 CLI 打开工程: {opened.error}",
-                    "designators": designators,
-                }
-            session_id = str(opened.value.get("sessionId") or opened.value.get("id") or "")
+            norm_path = Path(project_path).resolve()
+            session_id, reused = self._find_matching_session(norm_path)
             if not session_id:
-                return {"ok": False, "reason": "未获取到有效 CLI sessionId", "designators": designators}
+                if norm_path.suffix.lower() in (".epro", ".epro2"):
+                    return {
+                        "ok": False,
+                        "reason": "`.epro`/`.epro2` 离线包不支持 CLI 直接弹窗打开。请先在嘉立创EDA专业版中打开此工程，再点击顶部「⚡ 同步当前EDA工程」即可全功能联动高亮！",
+                        "designators": designators,
+                    }
+                if not str(norm_path).isascii() or " " in str(norm_path):
+                    return {
+                        "ok": False,
+                        "reason": "该工程尚未在嘉立创EDA中打开且路径含中文/空格。请先在嘉立创EDA专业版中打开此工程，再点击联动高亮即可实时定位！",
+                        "designators": designators,
+                    }
+                opened = self.open_project(norm_path, headless=False)
+                if not opened.ok or not isinstance(opened.value, dict):
+                    return {
+                        "ok": False,
+                        "reason": f"无法通过 CLI 打开工程: {opened.error}",
+                        "designators": designators,
+                    }
+                session_id = str(opened.value.get("sessionId") or opened.value.get("id") or "")
+                if not session_id:
+                    return {"ok": False, "reason": "未获取到有效 CLI sessionId", "designators": designators}
 
         # Embed arguments directly into top-level async script body (verified on EasyEDA Pro V4.1.126)
         des_json = json.dumps([str(d) for d in designators if d], ensure_ascii=False)
@@ -363,14 +424,15 @@ return {{
                 except Exception:
                     pass
 
-    def capture_pcb_canvas_image(self, project_path: str | Path) -> dict[str, Any]:
+    def capture_pcb_canvas_image(self, project_path: str | Path, session_id: str | None = None) -> dict[str, Any]:
         """Capture the real 2D rendered PCB PNG image and exact mil-coordinate bounds from EasyEDA Pro."""
-        norm_path = Path(project_path).resolve()
-        session_id, reused = self._find_matching_session(norm_path)
+        if not session_id:
+            norm_path = Path(project_path).resolve()
+            session_id, _ = self._find_matching_session(norm_path)
         if not session_id:
             return {
                 "ok": False,
-                "reason": "未在嘉立创EDA客户端中检测到该工程的打开窗口（可先在嘉立创EDA中打开此工程，再点「同步真实EDA底图」）。",
+                "reason": "未在嘉立创EDA客户端中检测到该工程的打开窗口（可先在嘉立创EDA中打开此工程，再点「同步当前EDA工程」）。",
             }
 
         js_code = """

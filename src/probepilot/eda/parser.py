@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import zipfile
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -116,8 +117,15 @@ def resolve_eprj3_path(path: str | Path) -> tuple[Path, Path]:
 
 
 def parse_eprj3(path: str | Path) -> BoardIR:
-    """Parse an `.eprj3` project folder into a complete `BoardIR` with debug topology."""
-    project_root, eprj3_file = resolve_eprj3_path(path)
+    """Parse an `.eprj3` folder OR `.epro`/`.epro2` archive into a complete `BoardIR` with debug topology."""
+    raw = str(path).strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+        raw = raw[1:-1].strip()
+    p = Path(raw).resolve()
+    if p.is_file() and p.suffix.lower() in (".epro", ".epro2"):
+        return parse_epro(p)
+
+    project_root, eprj3_file = resolve_eprj3_path(p)
     meta = json.loads(eprj3_file.read_text(encoding="utf-8"))
 
     sch_files = sorted(str(f) for f in (project_root / "sch").rglob("*.esch2")) if (project_root / "sch").exists() else []
@@ -150,6 +158,341 @@ def parse_eprj3(path: str | Path) -> BoardIR:
     for comp in ir.components.values():
         if comp.symbol_uuid and comp.symbol_uuid in symbol_pins and not comp.pin_names:
             comp.pin_names = dict(symbol_pins[comp.symbol_uuid])
+
+    ir.power_rails = _detect_power_rails(ir.nets)
+    ir.topology = _extract_debug_topology(ir)
+    return ir
+
+
+def parse_epro(path: str | Path) -> BoardIR:
+    """Parse an EasyEDA Pro `.epro` / `.epro2` ZIP archive directly without needing `.eprj3` conversion."""
+    epro_path = Path(path).resolve()
+    if not epro_path.is_file() or not zipfile.is_zipfile(epro_path):
+        raise FileNotFoundError(f"无效的 `.epro`/`.epro2` 工程包: {epro_path}")
+
+    with zipfile.ZipFile(epro_path, "r") as zf:
+        names = zf.namelist()
+        proj_name = epro_path.stem
+        proj_meta: dict[str, Any] = {}
+        if "project.json" in names:
+            try:
+                proj_meta = json.loads(zf.read("project.json").decode("utf-8", errors="replace"))
+                pcbs_map = proj_meta.get("pcbs") or {}
+                if isinstance(pcbs_map, dict) and pcbs_map:
+                    proj_name = str(next(iter(pcbs_map.values())) or proj_name)
+            except Exception:
+                pass
+
+        esch_files = sorted(n for n in names if n.lower().endswith(".esch"))
+        epcb_files = sorted(n for n in names if n.lower().endswith(".epcb"))
+        esym_files = sorted(n for n in names if n.lower().endswith(".esym"))
+        efoo_files = sorted(n for n in names if n.lower().endswith(".efoo"))
+
+        ir = BoardIR(
+            project_name=proj_name,
+            project_root=str(epro_path.parent),
+            eprj3_file=str(epro_path),
+            description="Parsed directly from EasyEDA Pro .epro/.epro2 archive",
+            schematic_files=esch_files,
+            pcb_files=epcb_files,
+        )
+
+        # 1. Collect symbol pin names from SYMBOL/*.esym
+        symbol_pins: dict[str, dict[str, str]] = {}
+        for sn in esym_files:
+            sym_uuid = Path(sn).stem
+            pin_kv: dict[str, dict[str, str]] = {}
+            for line in zf.read(sn).decode("utf-8", errors="replace").splitlines():
+                if not line.startswith('["ATTR"'):
+                    continue
+                try:
+                    arr = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if len(arr) >= 5 and arr[3] in ("Pin Name", "Pin Number") and arr[4] is not None:
+                    pin_kv.setdefault(str(arr[2]), {})[str(arr[3])] = str(arr[4]).strip()
+            for kv in pin_kv.values():
+                if kv.get("Pin Number") and kv.get("Pin Name"):
+                    symbol_pins.setdefault(sym_uuid, {})[kv["Pin Number"]] = kv["Pin Name"]
+
+        # 2. Collect footprint pad geometries from FOOTPRINT/*.efoo
+        fp_bboxes: dict[str, tuple[float, float]] = {}
+        fp_pads: dict[str, dict[str, tuple[float, float]]] = {}
+        for fn in efoo_files:
+            fp_uuid = Path(fn).stem
+            pts: list[tuple[float, float]] = []
+            for line in zf.read(fn).decode("utf-8", errors="replace").splitlines():
+                if not line.startswith('["PAD"'):
+                    continue
+                try:
+                    arr = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if len(arr) >= 11:
+                    pnum = _clean_str(arr[5])
+                    cx, cy = _to_float(arr[6]), _to_float(arr[7])
+                    shape = arr[10] if isinstance(arr[10], list) else []
+                    pw = _to_float(shape[1]) if len(shape) >= 3 else 20.0
+                    ph = _to_float(shape[2]) if len(shape) >= 3 else 20.0
+                    if cx is not None and cy is not None:
+                        pts.append((cx - (pw or 20.0) / 2.0, cy - (ph or 20.0) / 2.0))
+                        pts.append((cx + (pw or 20.0) / 2.0, cy + (ph or 20.0) / 2.0))
+                        if pnum:
+                            fp_pads.setdefault(fp_uuid, {})[pnum] = (cx, cy)
+            if pts:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                fp_bboxes[fp_uuid] = (max(max(xs) - min(xs), 18.0), max(max(ys) - min(ys), 14.0))
+
+        # 3. Parse schematic pages (SHEET/*/*.esch)
+        by_unique_id: dict[str, ComponentIR] = {}
+        devices_meta = proj_meta.get("devices") if isinstance(proj_meta.get("devices"), dict) else {}
+
+        for sn in esch_files:
+            raw_comps: dict[str, list[Any]] = {}
+            comp_attrs: dict[str, dict[str, Any]] = {}
+            for line in zf.read(sn).decode("utf-8", errors="replace").splitlines():
+                if not line.startswith("["):
+                    continue
+                try:
+                    arr = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not arr:
+                    continue
+                tag = arr[0]
+                if tag == "COMPONENT" and len(arr) >= 6:
+                    raw_comps[str(arr[1])] = arr
+                elif tag == "ATTR" and len(arr) >= 5:
+                    comp_attrs.setdefault(str(arr[2]), {})[str(arr[3])] = arr[4]
+
+            for cid, arr in raw_comps.items():
+                page_attrs = comp_attrs.get(cid, {})
+                attrs: dict[str, Any] = {}
+                dev_uuid = _clean_str(page_attrs.get("Device"))
+                if dev_uuid and dev_uuid in devices_meta and isinstance(devices_meta[dev_uuid], dict):
+                    attrs.update(devices_meta[dev_uuid].get("attributes") or {})
+                for k, v in page_attrs.items():
+                    if v is not None and v != "":
+                        attrs[k] = v
+
+                designator = str(attrs.get("Designator") or "").strip()
+                if not designator or designator.startswith("Drawing"):
+                    continue
+                sym_uuid = _clean_str(attrs.get("Symbol"))
+                specs = {k: str(v) for k, v in attrs.items() if k in _SPEC_KEYS and v not in (None, "", "-")}
+                comp = ComponentIR(
+                    designator=designator,
+                    sch_id=cid,
+                    symbol_uuid=sym_uuid,
+                    unique_id=_clean_str(attrs.get("Unique ID")),
+                    sheet_file=sn,
+                    sch_x=_to_float(arr[3]) if len(arr) > 3 else None,
+                    sch_y=_to_float(arr[4]) if len(arr) > 4 else None,
+                    sch_rotation=_to_float(arr[5]) if len(arr) > 5 else None,
+                    value=_clean_str(attrs.get("Value")) or _clean_str(attrs.get("Resistance")) or _clean_str(attrs.get("Capacitance")),
+                    manufacturer=_clean_str(attrs.get("Manufacturer")),
+                    manufacturer_part=_clean_str(attrs.get("Manufacturer Part")) or _clean_str(attrs.get("Name")),
+                    lcsc_part=_clean_str(attrs.get("Supplier Part")),
+                    jlcpcb_part_class=_clean_str(attrs.get("JLCPCB Part Class")),
+                    footprint=_clean_str(attrs.get("Supplier Footprint")) or _clean_str(attrs.get("Footprint Name")) or _clean_str(attrs.get("Footprint")),
+                    datasheet=_clean_str(attrs.get("Datasheet")),
+                    description=_clean_str(attrs.get("LCSC Part Name")) or _clean_str(attrs.get("Description")),
+                    add_into_bom=str(attrs.get("Add into BOM") or "yes").lower() != "no",
+                    specs=specs,
+                    pin_names=dict(symbol_pins.get(sym_uuid, {})) if sym_uuid else {},
+                )
+                if designator not in ir.components:
+                    ir.components[designator] = comp
+                    if comp.unique_id:
+                        by_unique_id[comp.unique_id] = comp
+
+        # 4. Parse PCB documents (PCB/*.epcb)
+        outlines: list[list[list[float]]] = []
+        tracks: list[list[float]] = []
+        vias: list[list[float]] = []
+        comp_sizes: dict[str, list[float]] = {}
+
+        for pn in epcb_files:
+            pcb_comps: dict[str, list[Any]] = {}
+            pcb_attrs: dict[str, dict[str, Any]] = {}
+            pad_nets: dict[str, dict[str, str]] = {}
+
+            for line in zf.read(pn).decode("utf-8", errors="replace").splitlines():
+                if not line.startswith("["):
+                    continue
+                try:
+                    arr = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not arr:
+                    continue
+                tag = arr[0]
+                if tag == "COMPONENT" and len(arr) >= 7:
+                    pcb_comps[str(arr[1])] = arr
+                elif tag == "ATTR" and len(arr) >= 9:
+                    pcb_attrs.setdefault(str(arr[3]), {})[str(arr[7])] = arr[8]
+                elif tag == "PAD_NET" and len(arr) >= 4:
+                    net_name = str(arr[3] or "").strip()
+                    if net_name:
+                        pad_nets.setdefault(str(arr[1]), {})[str(arr[2])] = net_name
+                elif tag == "POLY" and len(arr) >= 7 and arr[4] == 11 and isinstance(arr[6], list):
+                    pts = _extract_poly_points(arr[6])
+                    if len(pts) >= 2:
+                        outlines.append(pts)
+                elif tag == "LINE" and len(arr) >= 10:
+                    lid = arr[4]
+                    sx, sy, ex, ey = _to_float(arr[5]), _to_float(arr[6]), _to_float(arr[7]), _to_float(arr[8])
+                    if sx is not None and sy is not None and ex is not None and ey is not None:
+                        if lid == 11:
+                            outlines.append([[round(sx, 2), round(sy, 2)], [round(ex, 2), round(ey, 2)]])
+                        elif lid in (1, 2) and len(tracks) < 1800:
+                            w = _to_float(arr[9]) or 8.0
+                            tracks.append([round(sx, 2), round(sy, 2), round(ex, 2), round(ey, 2), int(lid), round(w, 2)])
+                elif tag == "VIA" and len(arr) >= 9 and len(vias) < 600:
+                    vx, vy, vd = _to_float(arr[5]), _to_float(arr[6]), _to_float(arr[8]) or 24.0
+                    if vx is not None and vy is not None:
+                        vias.append([round(vx, 2), round(vy, 2), round(vd, 2)])
+
+            for pcb_id, arr in pcb_comps.items():
+                attrs = pcb_attrs.get(pcb_id, {})
+                inline_attrs = arr[7] if len(arr) > 7 and isinstance(arr[7], dict) else {}
+                designator = _clean_str(attrs.get("Designator"))
+                unique_id = _clean_str(inline_attrs.get("Unique ID"))
+                fp_uuid = _clean_str(attrs.get("Footprint"))
+
+                comp = (by_unique_id.get(unique_id) if unique_id else None) or (
+                    ir.components.get(designator) if designator else None
+                )
+                if comp is None:
+                    if not designator:
+                        continue
+                    comp = ComponentIR(
+                        designator=designator,
+                        unique_id=unique_id,
+                        value=_clean_str(attrs.get("Value")) or _clean_str(inline_attrs.get("Value")),
+                        manufacturer_part=_clean_str(attrs.get("Manufacturer Part")) or _clean_str(inline_attrs.get("Manufacturer Part")),
+                        lcsc_part=_clean_str(attrs.get("Supplier Part")) or _clean_str(inline_attrs.get("Supplier Part")),
+                        footprint=_clean_str(attrs.get("Supplier Footprint")) or _clean_str(inline_attrs.get("Origin Footprint")),
+                        add_into_bom=True,
+                    )
+                    ir.components[designator] = comp
+
+                comp_pad_nets = pad_nets.get(pcb_id, {})
+                layer_id = int(arr[3] or 1)
+                comp_x = _to_float(arr[4]) or 0.0
+                comp_y = _to_float(arr[5]) or 0.0
+                angle = _to_float(arr[6]) or 0.0
+
+                world_pads: dict[str, tuple[float, float]] = {}
+                if fp_uuid and fp_uuid in fp_pads:
+                    rad = math.radians(angle)
+                    cos_a, sin_a = math.cos(rad), math.sin(rad)
+                    for pnum, (lx, ly) in fp_pads[fp_uuid].items():
+                        mx = -lx if layer_id == 2 else lx
+                        wx = comp_x + mx * cos_a - ly * sin_a
+                        wy = comp_y + mx * sin_a + ly * cos_a
+                        world_pads[pnum] = (round(wx, 2), round(wy, 2))
+                if fp_uuid and fp_uuid in fp_bboxes:
+                    bw, bh = fp_bboxes[fp_uuid]
+                    if int(round(abs(angle))) % 180 == 90:
+                        bw, bh = bh, bw
+                    comp_sizes[comp.designator] = [round(bw, 1), round(bh, 1)]
+
+                comp.pcb = PcbPlacementIR(
+                    pcb_file=pn,
+                    pcb_id=pcb_id,
+                    x=comp_x,
+                    y=comp_y,
+                    angle=angle,
+                    layer_id=layer_id,
+                    pad_nets=comp_pad_nets,
+                    pad_coords=world_pads,
+                )
+                for pnum, net_name in comp_pad_nets.items():
+                    pin_ref = f"{comp.designator}.{pnum}"
+                    net_list = ir.nets.setdefault(net_name, [])
+                    if pin_ref not in net_list:
+                        net_list.append(pin_ref)
+
+        if outlines or tracks or vias or comp_sizes:
+            ir.pcb_geometry = {"outlines": outlines, "tracks": tracks, "vias": vias, "comp_sizes": comp_sizes}
+
+    ir.power_rails = _detect_power_rails(ir.nets)
+    ir.topology = _extract_debug_topology(ir)
+    return ir
+
+
+def build_board_ir_from_live_dump(dump: dict[str, Any], session_id: str, project_path: str = "") -> BoardIR:
+    """Build a complete `BoardIR` directly from live EasyEDA Pro memory (supports Cloud Online, .epro, .epro2, .eprj3)."""
+    ir = BoardIR(
+        project_name=str(dump.get("project_name") or "EasyEDA Live Project"),
+        project_root=str(Path(project_path).parent) if project_path else "",
+        eprj3_file=project_path or f"live://{session_id}",
+        description="Synchronized directly from live EasyEDA Pro session",
+        live_session_id=session_id,
+    )
+
+    comp_sizes: dict[str, list[float]] = {}
+    for item in dump.get("components") or []:
+        des = _clean_str(item.get("designator"))
+        if not des:
+            continue
+        other = item.get("other") if isinstance(item.get("other"), dict) else {}
+        specs = {k: str(v) for k, v in other.items() if k in _SPEC_KEYS and v not in (None, "", "-")}
+
+        pad_nets: dict[str, str] = {}
+        pad_coords: dict[str, tuple[float, float]] = {}
+        pxs: list[float] = []
+        pys: list[float] = []
+        for p in item.get("pins") or []:
+            pnum = _clean_str(p.get("padNumber"))
+            if not pnum:
+                continue
+            net = _clean_str(p.get("net"))
+            px, py = _to_float(p.get("x")), _to_float(p.get("y"))
+            if net:
+                pad_nets[pnum] = net
+                pin_ref = f"{des}.{pnum}"
+                net_list = ir.nets.setdefault(net, [])
+                if pin_ref not in net_list:
+                    net_list.append(pin_ref)
+            if px is not None and py is not None:
+                pad_coords[pnum] = (round(px, 2), round(py, 2))
+                pxs.append(px)
+                pys.append(py)
+
+        if pxs and pys:
+            comp_sizes[des] = [round(max(max(pxs) - min(pxs) + 28.0, 26.0), 1), round(max(max(pys) - min(pys) + 28.0, 20.0), 1)]
+
+        comp = ComponentIR(
+            designator=des,
+            unique_id=_clean_str(item.get("uniqueId")),
+            value=_clean_str(other.get("Value")) or _clean_str(other.get("Resistance")) or _clean_str(other.get("Capacitance")),
+            manufacturer=_clean_str(item.get("manufacturer")) or _clean_str(other.get("Manufacturer")),
+            manufacturer_part=_clean_str(item.get("mpn")) or _clean_str(other.get("Manufacturer Part")),
+            lcsc_part=_clean_str(item.get("lcsc")) or _clean_str(other.get("Supplier Part")),
+            jlcpcb_part_class=_clean_str(other.get("JLCPCB Part Class")),
+            footprint=_clean_str(other.get("Supplier Footprint")) or _clean_str(other.get("Footprint")) or _clean_str(other.get("Origin Footprint")),
+            datasheet=_clean_str(other.get("Datasheet")),
+            description=_clean_str(other.get("LCSC Part Name")) or _clean_str(other.get("Description")),
+            add_into_bom=bool(item.get("addIntoBom", True)),
+            specs=specs,
+            pcb=PcbPlacementIR(
+                pcb_file="live_eda",
+                pcb_id=str(item.get("pid") or ""),
+                x=_to_float(item.get("x")) or 0.0,
+                y=_to_float(item.get("y")) or 0.0,
+                angle=_to_float(item.get("angle")) or 0.0,
+                layer_id=int(item.get("layer") or 1),
+                pad_nets=pad_nets,
+                pad_coords=pad_coords,
+            ),
+        )
+        ir.components[des] = comp
+
+    if comp_sizes:
+        ir.pcb_geometry = {"outlines": [], "tracks": [], "vias": [], "comp_sizes": comp_sizes}
 
     ir.power_rails = _detect_power_rails(ir.nets)
     ir.topology = _extract_debug_topology(ir)

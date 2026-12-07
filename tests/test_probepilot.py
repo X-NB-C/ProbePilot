@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from probepilot.agent.diagnoser import diagnose_hardware_issue
 from probepilot.agent.providers import list_supported_vendors
 from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
 from probepilot.desktop.server import create_server
-from probepilot.eda.parser import parse_eprj3
+from probepilot.eda.parser import build_board_ir_from_live_dump, parse_eprj3, parse_epro
 from probepilot.hil.evaluator import evaluate_dmm_reading, evaluate_scope_metrics
 from probepilot.hil.models import DmmReading
 from probepilot.hil.replay import load_replay_fixture
@@ -125,6 +127,50 @@ class TestProbePilotCore(unittest.TestCase):
         ids = {v["vendor_id"] for v in vendors}
         for required in ("deepseek", "qwen", "glm", "kimi", "doubao", "minimax", "hunyuan", "gemini", "claude", "openai"):
             self.assertIn(required, ids)
+
+    def test_epro_zip_and_live_dump_parsers(self) -> None:
+        # 1. Synthetic .epro ZIP archive round-trip
+        with tempfile.TemporaryDirectory() as td:
+            epro = Path(td) / "mini_ldo.epro"
+            with zipfile.ZipFile(epro, "w") as zf:
+                zf.writestr("project.json", json.dumps({"pcbs": {"p1": "Mini LDO .epro"}}))
+                zf.writestr(
+                    "FOOTPRINT/fp1.efoo",
+                    '["PAD","p1",0,"",1,"1",-20,0,0,null,["RECT",30,30,0]]\n'
+                    '["PAD","p2",0,"",1,"2",20,0,0,null,["RECT",30,30,0]]\n',
+                )
+                zf.writestr(
+                    "PCB/p1.epcb",
+                    '["COMPONENT","c1",0,1,100,200,0,{"Unique ID":"u1"}]\n'
+                    '["ATTR","a1",0,"c1",3,100,200,"Designator","C1"]\n'
+                    '["ATTR","a2",0,"c1",3,100,200,"Footprint","fp1"]\n'
+                    '["PAD_NET","c1","1","GND","p1"]\n'
+                    '["PAD_NET","c1","2","3V3","p2"]\n',
+                )
+            ir = parse_epro(epro)
+            self.assertEqual(ir.project_name, "Mini LDO .epro")
+            self.assertIn("C1", ir.components)
+            self.assertEqual(ir.components["C1"].pcb.pad_coords["2"], (120.0, 200.0))
+
+        # 2. Live EasyEDA Pro memory dump builder
+        dump = {
+            "project_name": "Cloud Online STM32",
+            "components": [
+                {
+                    "pid": "e1",
+                    "designator": "C1",
+                    "x": 500,
+                    "y": 300,
+                    "pins": [
+                        {"padNumber": "1", "net": "GND", "x": 480, "y": 300},
+                        {"padNumber": "2", "net": "3V3", "x": 520, "y": 300},
+                    ],
+                }
+            ],
+        }
+        live_ir = build_board_ir_from_live_dump(dump, session_id="sess_test")
+        self.assertEqual(live_ir.live_session_id, "sess_test")
+        self.assertEqual(live_ir.components["C1"].pcb.pad_coords["2"], (520.0, 300.0))
 
     def test_desktop_http_api_roundtrip(self) -> None:
         srv = create_server(host="127.0.0.1", port=0, workspace_root=REPO_ROOT)

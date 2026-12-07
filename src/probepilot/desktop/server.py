@@ -18,7 +18,7 @@ from probepilot.agent.providers import list_supported_vendors
 from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
 from probepilot.eda.client import EasyEdaCliClient, detect_lceda_cli
 from probepilot.eda.models import BoardIR
-from probepilot.eda.parser import parse_eprj3
+from probepilot.eda.parser import build_board_ir_from_live_dump, parse_eprj3
 from probepilot.hil.evaluator import evaluate_dmm_reading, evaluate_scope_metrics
 from probepilot.hil.models import DmmReading
 from probepilot.hil.replay import list_replay_fixtures, load_replay_fixture
@@ -42,6 +42,19 @@ class DesktopState:
 
     def load_project(self, path: str | Path) -> dict[str, Any]:
         ir = parse_eprj3(path)
+        plan = generate_debug_plan(ir)
+        bom = verify_board_design_and_bom(ir)
+        with self.lock:
+            self.active_ir = ir
+            self.active_plan = plan
+        return self._serialize_loaded(ir, plan, bom)
+
+    def load_live_eda_session(self, session_id: str, project_path: str = "") -> dict[str, Any]:
+        client = EasyEdaCliClient()
+        dump = client.dump_live_session_board(session_id)
+        if not dump.get("ok"):
+            raise RuntimeError(str(dump.get("reason") or "从嘉立创EDA实时读取工程失败"))
+        ir = build_board_ir_from_live_dump(dump, session_id=session_id, project_path=project_path)
         plan = generate_debug_plan(ir)
         bom = verify_board_design_and_bom(ir)
         with self.lock:
@@ -144,7 +157,7 @@ def _list_directory(dir_path: str | None = None) -> dict[str, Any]:
                         "has_eprj3": has_eprj3,
                     }
                 )
-            elif item.suffix.lower() == ".eprj3":
+            elif item.suffix.lower() in (".eprj3", ".epro", ".epro2"):
                 entries.append(
                     {
                         "name": item.name,
@@ -207,9 +220,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                                 eda_version = doc.value.get("bridgeVersion") or doc.value.get("clientVersion") or doc.value.get("version")
                             if eda_connected:
                                 alive_sessions = [
-                                    {"sessionId": s.get("sessionId"), "path": s.get("path"), "title": s.get("title")}
+                                    {
+                                        "sessionId": s.get("sessionId"),
+                                        "path": s.get("path") or "",
+                                        "title": s.get("title") or "嘉立创EDA工程",
+                                    }
                                     for s in client.list_alive_sessions()
-                                    if s.get("path")
+                                    if s.get("sessionId")
                                 ]
                         except Exception:
                             pass
@@ -316,9 +333,24 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                 if path == "/api/project/load":
                     proj_path = str(body.get("path") or "").strip()
                     if not proj_path:
-                        self._send_json({"ok": False, "error": "请输入或选择 `.eprj3` 工程路径"}, status=400)
+                        self._send_json({"ok": False, "error": "请输入或选择 `.eprj3` / `.epro` / `.epro2` 工程路径"}, status=400)
                         return
                     data = state.load_project(proj_path)
+                    self._send_json({"ok": True, **data})
+                    return
+
+                if path == "/api/project/load_live_eda":
+                    sid = str(body.get("session_id") or "").strip()
+                    ppath = str(body.get("path") or "").strip()
+                    if not sid:
+                        client = EasyEdaCliClient()
+                        alive = client.list_alive_sessions()
+                        if not alive:
+                            self._send_json({"ok": False, "error": "未检测到嘉立创EDA当前打开的工程窗口"}, status=400)
+                            return
+                        sid = str(alive[0].get("sessionId") or "")
+                        ppath = str(alive[0].get("path") or "")
+                    data = state.load_live_eda_session(sid, ppath)
                     self._send_json({"ok": True, **data})
                     return
 
@@ -326,7 +358,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     with state.lock:
                         ir = state.active_ir
                     if ir is None:
-                        self._send_json({"ok": False, "error": "请先加载一个 `.eprj3` 工程"}, status=400)
+                        self._send_json({"ok": False, "error": "请先加载一个工程"}, status=400)
                         return
                     designators = list(body.get("designators") or [])
                     red_probe = body.get("red_probe")
@@ -339,6 +371,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                             red_probe=red_probe,
                             black_probe=black_probe,
                             keep_open=True,
+                            session_id=ir.live_session_id,
                         )
                         self._send_json({"ok": True, "result": res})
                     except Exception as exc:
@@ -349,11 +382,11 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     with state.lock:
                         ir = state.active_ir
                     if ir is None:
-                        self._send_json({"ok": False, "error": "请先加载一个 `.eprj3` 工程"}, status=400)
+                        self._send_json({"ok": False, "error": "请先加载一个工程"}, status=400)
                         return
                     try:
                         client = EasyEdaCliClient()
-                        cap = client.capture_pcb_canvas_image(ir.eprj3_file)
+                        cap = client.capture_pcb_canvas_image(ir.eprj3_file, session_id=ir.live_session_id)
                         self._send_json({"ok": bool(cap.get("ok")), **cap})
                     except Exception as exc:
                         self._send_json({"ok": False, "reason": str(exc)})

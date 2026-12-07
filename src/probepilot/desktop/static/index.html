@@ -258,8 +258,8 @@
     <button class="btn" onclick="loadBuiltinCase('case01_stm32_blink')">STM32 点灯板</button>
     <button class="btn" onclick="loadBuiltinCase('case02_esp32_blink')">ESP32 点灯板</button>
     <button class="btn" onclick="loadBuiltinCase('case03_ldo_power')">LDO 电源板</button>
-    <button class="btn primary" onclick="pickLocalProject()">📁 打开本地 .eprj3</button>
-    <input id="manual-eprj3-path" style="width:200px;" placeholder="或粘贴 .eprj3 路径回车" onkeydown="if(event.key==='Enter') loadManualPath()" />
+    <button class="btn primary" onclick="pickLocalProject()">📁 打开 .eprj3 / .epro</button>
+    <input id="manual-eprj3-path" style="width:200px;" placeholder="或粘贴 .eprj3/.epro 路径回车" onkeydown="if(event.key==='Enter') loadManualPath()" />
     <button class="btn" onclick="loadManualPath()">加载</button>
   </div>
 </div>
@@ -449,7 +449,7 @@
 <div id="fs-modal" class="modal-mask" onclick="if(event.target===this) closeFileModal()">
   <div class="modal-box">
     <div class="modal-head">
-      <strong>📁 浏览并选择嘉立创EDA `.eprj3` 工程</strong>
+      <strong>📁 浏览并选择嘉立创EDA工程（支持 `.eprj3` / `.epro` / `.epro2`）</strong>
       <button class="btn" onclick="closeFileModal()">关闭</button>
     </div>
     <div style="padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -512,12 +512,14 @@ async function refreshStatus() {
   appState.edaConnected = Boolean(s.eda.connected);
   const alive = (s.eda.alive_sessions || []);
   const syncBtn = document.getElementById('btn-sync-eda-open');
-  if (alive.length > 0 && alive[0].path) {
-    appState.aliveEdaPath = alive[0].path;
+  if (alive.length > 0 && alive[0].sessionId) {
+    appState.aliveEdaSessionId = alive[0].sessionId;
+    appState.aliveEdaPath = alive[0].path || '';
     syncBtn.style.display = 'inline-block';
     const shortName = alive[0].title ? alive[0].title.split('|')[0].trim() : '当前工程';
-    syncBtn.textContent = '⚡ 同步当前EDA: ' + shortName;
+    syncBtn.textContent = '⚡ 同步当前EDA(在线/离线通用): ' + shortName;
   } else {
+    appState.aliveEdaSessionId = null;
     appState.aliveEdaPath = null;
     syncBtn.style.display = 'none';
   }
@@ -635,7 +637,8 @@ async function browseParent() {
 async function goFsInput() {
   const val = document.getElementById('fs-path-input').value.trim().replace(/^["']|["']$/g, '');
   if (!val) { await browseDir(''); return; }
-  if (val.toLowerCase().endsWith('.eprj3')) {
+  const low = val.toLowerCase();
+  if (low.endsWith('.eprj3') || low.endsWith('.epro') || low.endsWith('.epro2')) {
     closeFileModal();
     document.getElementById('manual-eprj3-path').value = val;
     await loadProjectPath(val);
@@ -705,9 +708,32 @@ async function loadManualPath() {
 }
 
 async function loadActiveEdaProject() {
-  if (!appState.aliveEdaPath) { alert('未检测到嘉立创EDA当前打开的工程'); return; }
-  document.getElementById('manual-eprj3-path').value = appState.aliveEdaPath;
-  await loadProjectPath(appState.aliveEdaPath);
+  stopBlink();
+  const lbl = document.getElementById('lbl-eda-sync');
+  lbl.textContent = '⏳ 正在直连嘉立创EDA内存读取全板器件与精确焊盘...';
+  const data = await apiPost('/api/project/load_live_eda', {
+    session_id: appState.aliveEdaSessionId || '',
+    path: appState.aliveEdaPath || '',
+  });
+  if (!data.ok) {
+    alert('直连同步当前EDA工程失败：' + (data.error || '请确认嘉立创EDA已打开含PCB的工程'));
+    return;
+  }
+  appState.loaded = data;
+  appState.selectedStepIdx = 0;
+  appState.stepStatuses = {};
+  appState.highlightFaults = [];
+  appState.realPcbImage = null;
+  appState.zoom = 1.0;
+  appState.panX = 0;
+  appState.panY = 0;
+  document.getElementById('diag-card').style.display = 'none';
+  document.getElementById('hil-verdict-box').innerHTML = '';
+
+  renderProject();
+  selectStep(0, false);
+  renderBomTab();
+  await captureRealEdaImage(true);
 }
 
 async function loadProjectPath(path) {
