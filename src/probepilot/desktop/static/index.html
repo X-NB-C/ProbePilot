@@ -201,6 +201,30 @@
     background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 12px;
   }
   .vendor-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(56,189,248,.4); }
+
+  /* Built-in File Explorer Modal */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(3, 7, 18, 0.78);
+    display: none; align-items: center; justify-content: center; z-index: 9999;
+  }
+  .modal-mask.open { display: flex; }
+  .modal-box {
+    width: min(760px, 92vw); max-height: 82vh; background: var(--panel);
+    border: 1px solid #334e75; border-radius: 12px; display: flex; flex-direction: column;
+    box-shadow: 0 20px 50px rgba(0,0,0,.65);
+  }
+  .modal-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .modal-body { padding: 12px 16px; overflow-y: auto; flex: 1; }
+  .fs-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: 7px; border: 1px solid transparent; cursor: pointer;
+    font-size: 13px; margin-bottom: 4px; background: #141e31;
+  }
+  .fs-item:hover { border-color: var(--accent); background: #1b2a44; }
+  .fs-item.eprj { border-color: #16a34a; background: rgba(21,128,61,.18); }
 </style>
 </head>
 <body>
@@ -229,11 +253,14 @@
     <button class="tab-btn" onclick="switchTab('ai', this)">🤖 多模型 AI 引擎（10+ 厂商）</button>
   </div>
   <div class="case-bar">
-    <span style="font-size:12px;color:var(--muted);">内置验证工程：</span>
+    <button id="btn-sync-eda-open" class="btn green" style="display:none;" onclick="loadActiveEdaProject()">⚡ 同步当前EDA工程</button>
+    <span style="font-size:12px;color:var(--muted);">内置案例：</span>
     <button class="btn" onclick="loadBuiltinCase('case01_stm32_blink')">STM32 点灯板</button>
     <button class="btn" onclick="loadBuiltinCase('case02_esp32_blink')">ESP32 点灯板</button>
     <button class="btn" onclick="loadBuiltinCase('case03_ldo_power')">LDO 电源板</button>
     <button class="btn primary" onclick="pickLocalProject()">📁 打开本地 .eprj3</button>
+    <input id="manual-eprj3-path" style="width:200px;" placeholder="或粘贴 .eprj3 路径回车" onkeydown="if(event.key==='Enter') loadManualPath()" />
+    <button class="btn" onclick="loadManualPath()">加载</button>
   </div>
 </div>
 
@@ -258,18 +285,25 @@
     <div>
       <div class="card">
         <div class="card-title">
-          <span>🎯 高精度 PCB 测试点坐标引导视图（防缩放漂移）</span>
+          <span>🎯 高精度 PCB 坐标引导视图（滚轮缩放 / 拖拽平移）</span>
           <div class="row">
-            <button class="btn" onclick="highlightInEda()">📌 联动嘉立创EDA选中定位</button>
+            <label style="font-size:11px;color:#86efac;cursor:pointer;">
+              <input type="checkbox" id="chk-auto-eda" checked /> 点击步骤自动高亮原版EDA
+            </label>
+            <button class="btn" onclick="captureRealEdaImage()">🖼 同步原版EDA实图</button>
+            <button class="btn" onclick="togglePcbRenderMode()" id="btn-pcb-mode">切换矢量/实图</button>
+            <button class="btn" onclick="resetPcbZoom()">↺ 重置</button>
+            <button class="btn primary" onclick="highlightInEda(true)">📌 定位原版EDA画布</button>
           </div>
         </div>
-        <div class="pcb-wrap">
-          <svg id="pcb-svg" viewBox="0 0 600 400"></svg>
+        <div class="pcb-wrap" id="pcb-wrap" style="cursor:grab;">
+          <svg id="pcb-svg" viewBox="0 0 800 500"></svg>
         </div>
         <div class="probe-legend">
           <span>🔴 红表笔测点：<strong id="lbl-red">-</strong></span>
           <span>⚫ 黑表笔参考地：<strong id="lbl-black">-</strong></span>
           <span>⚠️ 异常高亮：<strong id="lbl-hl" style="color:#fca5a5;">无</strong></span>
+          <span style="margin-left:auto;color:#7dd3fc;" id="lbl-eda-sync">EDA 联动就绪</span>
         </div>
         <div id="step-guide-box" class="verdict" style="margin-top:10px;">
           <h4 id="guide-title">请选择左侧调试步骤</h4>
@@ -411,6 +445,24 @@
   </div>
 </main>
 
+<!-- Built-in File Browser Modal -->
+<div id="fs-modal" class="modal-mask" onclick="if(event.target===this) closeFileModal()">
+  <div class="modal-box">
+    <div class="modal-head">
+      <strong>📁 浏览并选择嘉立创EDA `.eprj3` 工程</strong>
+      <button class="btn" onclick="closeFileModal()">关闭</button>
+    </div>
+    <div style="padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button class="btn" onclick="browseDir('')">💻 全部磁盘</button>
+      <button class="btn" id="btn-fs-up" onclick="browseParent()">⬆ 上一级</button>
+      <input id="fs-path-input" style="flex:1;min-width:220px;" placeholder="输入目录或 .eprj3 路径回车跳转/加载" onkeydown="if(event.key==='Enter') goFsInput()" />
+      <button class="btn primary" onclick="goFsInput()">跳转 / 加载</button>
+    </div>
+    <div id="fs-shortcuts" style="padding:8px 16px 0;display:flex;gap:6px;flex-wrap:wrap;"></div>
+    <div id="fs-list" class="modal-body"></div>
+  </div>
+</div>
+
 <script>
 const appState = {
   loaded: null,
@@ -421,6 +473,13 @@ const appState = {
   blinkTimer: null,
   autoPollTimer: null,
   esp32Port: null,
+  edaConnected: false,
+  aliveEdaPath: null,
+  realPcbImage: null, // { data_url, bounds: { left, right, bottom, top } }
+  preferRealImage: true,
+  zoom: 1.0,
+  panX: 0,
+  panY: 0,
 };
 
 function switchTab(name, btn) {
@@ -450,6 +509,18 @@ async function refreshStatus() {
   // EDA status
   const dotEda = document.getElementById('dot-eda');
   const txtEda = document.getElementById('txt-eda');
+  appState.edaConnected = Boolean(s.eda.connected);
+  const alive = (s.eda.alive_sessions || []);
+  const syncBtn = document.getElementById('btn-sync-eda-open');
+  if (alive.length > 0 && alive[0].path) {
+    appState.aliveEdaPath = alive[0].path;
+    syncBtn.style.display = 'inline-block';
+    const shortName = alive[0].title ? alive[0].title.split('|')[0].trim() : '当前工程';
+    syncBtn.textContent = '⚡ 同步当前EDA: ' + shortName;
+  } else {
+    appState.aliveEdaPath = null;
+    syncBtn.style.display = 'none';
+  }
   if (s.eda.connected) {
     dotEda.className = 'dot ok';
     txtEda.textContent = '嘉立创EDA ' + (s.eda.version || '已连接');
@@ -542,11 +613,97 @@ async function loadBuiltinCase(caseId) {
   await loadProjectPath(path);
 }
 
+let fsParentDir = '';
+
 async function pickLocalProject() {
-  const res = await apiGet('/api/pick_file');
-  if (res.ok && res.path) {
-    await loadProjectPath(res.path);
+  document.getElementById('fs-modal').classList.add('open');
+  await browseDir('');
+}
+
+function closeFileModal() {
+  document.getElementById('fs-modal').classList.remove('open');
+}
+
+async function browseParent() {
+  await browseDir(fsParentDir || '');
+}
+
+async function goFsInput() {
+  const val = document.getElementById('fs-path-input').value.trim().replace(/^["']|["']$/g, '');
+  if (!val) { await browseDir(''); return; }
+  if (val.toLowerCase().endsWith('.eprj3')) {
+    closeFileModal();
+    document.getElementById('manual-eprj3-path').value = val;
+    await loadProjectPath(val);
+    return;
   }
+  await browseDir(val);
+}
+
+async function browseDir(dirPath) {
+  const res = await apiGet('/api/fs/list?dir=' + encodeURIComponent(dirPath || ''));
+  if (!res.ok) {
+    alert('打开目录失败：' + (res.error || '未知错误'));
+    return;
+  }
+  fsParentDir = res.parent_dir || '';
+  document.getElementById('fs-path-input').value = res.current_dir || '';
+  document.getElementById('btn-fs-up').disabled = !res.current_dir;
+
+  const scBox = document.getElementById('fs-shortcuts');
+  if (res.shortcuts && res.shortcuts.length) {
+    scBox.innerHTML = '<span style="font-size:11px;color:var(--muted);align-self:center;">快捷目录：</span>' +
+      res.shortcuts.map(s => `<button class="btn" onclick="browseDir(${JSON.stringify(s.path).replace(/"/g, '&quot;')})">${s.name}</button>`).join('');
+  } else if (!dirPath) {
+    scBox.innerHTML = '';
+  }
+
+  const list = document.getElementById('fs-list');
+  if (!res.entries.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:12px;">此目录为空或无 `.eprj3` 工程文件。</div>';
+    return;
+  }
+
+  list.innerHTML = '';
+  res.entries.forEach(item => {
+    const div = document.createElement('div');
+    div.className = 'fs-item' + (item.has_eprj3 ? ' eprj' : '');
+    if (item.kind === 'eprj3_file') {
+      div.innerHTML = `<span>📄 <strong>${item.name}</strong></span><button class="btn green">加载此工程</button>`;
+      div.onclick = async () => {
+        closeFileModal();
+        document.getElementById('manual-eprj3-path').value = item.path;
+        await loadProjectPath(item.path);
+      };
+    } else if (item.kind === 'eprj3_dir') {
+      div.innerHTML = `<span>📦 <strong>${item.name}</strong> <span class="badge pass">含 .eprj3 工程</span></span><div class="row"><button class="btn green btn-open-proj">直接加载</button><button class="btn btn-enter">进入</button></div>`;
+      div.querySelector('.btn-open-proj').onclick = async (e) => {
+        e.stopPropagation();
+        closeFileModal();
+        document.getElementById('manual-eprj3-path').value = item.path;
+        await loadProjectPath(item.path);
+      };
+      div.querySelector('.btn-enter').onclick = (e) => { e.stopPropagation(); browseDir(item.path); };
+      div.onclick = () => browseDir(item.path);
+    } else {
+      const icon = item.kind === 'drive' ? '💾' : '📁';
+      div.innerHTML = `<span>${icon} ${item.name}</span><span style="font-size:11px;color:var(--muted);">进入 ›</span>`;
+      div.onclick = () => browseDir(item.path);
+    }
+    list.appendChild(div);
+  });
+}
+
+async function loadManualPath() {
+  const p = document.getElementById('manual-eprj3-path').value.trim();
+  if (!p) { alert('请先粘贴 `.eprj3` 文件或目录路径'); return; }
+  await loadProjectPath(p);
+}
+
+async function loadActiveEdaProject() {
+  if (!appState.aliveEdaPath) { alert('未检测到嘉立创EDA当前打开的工程'); return; }
+  document.getElementById('manual-eprj3-path').value = appState.aliveEdaPath;
+  await loadProjectPath(appState.aliveEdaPath);
 }
 
 async function loadProjectPath(path) {
@@ -560,12 +717,21 @@ async function loadProjectPath(path) {
   appState.selectedStepIdx = 0;
   appState.stepStatuses = {};
   appState.highlightFaults = [];
+  appState.realPcbImage = null;
+  appState.zoom = 1.0;
+  appState.panX = 0;
+  appState.panY = 0;
   document.getElementById('diag-card').style.display = 'none';
   document.getElementById('hil-verdict-box').innerHTML = '';
 
   renderProject();
-  selectStep(0);
+  selectStep(0, false);
   renderBomTab();
+
+  // If EasyEDA Pro is connected and has this project open, automatically grab real 1:1 rendered PCB image!
+  if (appState.edaConnected) {
+    await captureRealEdaImage(true);
+  }
 }
 
 function renderProject() {
@@ -613,7 +779,7 @@ function renderStepsList() {
   });
 }
 
-function selectStep(idx) {
+function selectStep(idx, triggerEda = true) {
   appState.selectedStepIdx = idx;
   const step = appState.loaded.plan.steps[idx];
   renderStepsList();
@@ -623,86 +789,225 @@ function selectStep(idx) {
   document.getElementById('lbl-red').textContent = step.red_probe ? `${step.red_probe.designator}.${step.red_probe.pad || '1'} (${step.red_probe.net})` : '无';
   document.getElementById('lbl-black').textContent = step.black_probe ? `${step.black_probe.designator}.${step.black_probe.pad || '1'} (${step.black_probe.net})` : 'GND';
   document.getElementById('lbl-hl').textContent = appState.highlightFaults.length ? appState.highlightFaults.join(', ') : '无';
+
+  if (triggerEda && appState.edaConnected && document.getElementById('chk-auto-eda').checked) {
+    highlightInEda(false);
+  }
+}
+
+function togglePcbRenderMode() {
+  appState.preferRealImage = !appState.preferRealImage;
+  if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+}
+
+function resetPcbZoom() {
+  appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
+  if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+}
+
+async function captureRealEdaImage(silent = false) {
+  if (!appState.loaded) return;
+  const lbl = document.getElementById('lbl-eda-sync');
+  lbl.textContent = '⏳ 正在从嘉立创EDA获取原版 1:1 PCB 渲染图...';
+  const res = await apiPost('/api/eda/capture_pcb', {});
+  if (res.ok && res.data_url && res.bounds) {
+    appState.realPcbImage = { data_url: res.data_url, bounds: res.bounds };
+    appState.preferRealImage = true;
+    lbl.textContent = `✅ 已同步原版EDA真实渲染图 (${Math.round((res.size || 0) / 1024)} KB)`;
+    renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+  } else {
+    lbl.textContent = '矢量几何视图（如需实图请在嘉立创EDA中打开此工程）';
+    if (!silent) alert(res.reason || '未获取到嘉立创EDA画布图像');
+  }
 }
 
 function renderPcbSvg(step) {
   const svg = document.getElementById('pcb-svg');
   const d = appState.loaded;
-  const b = d.summary.board_bounds || { min_x: 0, max_x: 100, min_y: 0, max_y: 80 };
-  const W = 600, H = 400, pad = 34;
-  const spanX = Math.max(b.max_x - b.min_x, 10);
-  const spanY = Math.max(b.max_y - b.min_y, 10);
-  const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
-  const offX = (W - spanX * scale) / 2;
-  const offY = (H - spanY * scale) / 2;
-  const tx = x => offX + (x - b.min_x) * scale;
-  const ty = y => H - (offY + (y - b.min_y) * scale);
+  const W = 800, H = 500;
+  const useImg = Boolean(appState.preferRealImage && appState.realPcbImage && appState.realPcbImage.bounds);
+
+  let b;
+  let scaleX, scaleY, offX, offY;
+  if (useImg) {
+    const rb = appState.realPcbImage.bounds;
+    b = { min_x: rb.left, max_x: rb.right, min_y: rb.bottom, max_y: rb.top };
+    const spanX = Math.max(b.max_x - b.min_x, 1);
+    const spanY = Math.max(b.max_y - b.min_y, 1);
+    scaleX = W / spanX;
+    scaleY = H / spanY;
+    offX = 0; offY = 0;
+  } else {
+    b = d.summary.board_bounds || { min_x: 0, max_x: 100, min_y: 0, max_y: 80 };
+    const pad = 28;
+    const spanX = Math.max(b.max_x - b.min_x, 10);
+    const spanY = Math.max(b.max_y - b.min_y, 10);
+    const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
+    scaleX = scale; scaleY = scale;
+    offX = (W - spanX * scale) / 2;
+    offY = (H - spanY * scale) / 2;
+  }
+
+  const tx = x => offX + (x - b.min_x) * scaleX;
+  const ty = y => H - (offY + (y - b.min_y) * scaleY);
 
   const targets = new Set(step ? (step.target_designators || []) : []);
   const faults = new Set(appState.highlightFaults || []);
+  const geom = d.pcb_geometry || {};
+  const compSizes = geom.comp_sizes || {};
+  const invZ = 1 / Math.max(appState.zoom, 0.5);
 
-  let html = `
-    <defs>
-      <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
-        <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(56,189,248,0.08)" stroke-width="1"/>
-      </pattern>
-    </defs>
-    <rect x="0" y="0" width="${W}" height="${H}" fill="url(#grid)"/>
-    <rect x="${pad - 12}" y="${pad - 12}" width="${W - (pad - 12) * 2}" height="${H - (pad - 12) * 2}" rx="12"
-          fill="#0c3b2e" stroke="#22c55e" stroke-opacity="0.55" stroke-width="2"/>
-  `;
+  let inner = '';
 
+  if (useImg) {
+    // 100% Real EasyEDA Pro rendered PCB image aligned pixel-for-pixel to bounds!
+    inner += `<image href="${appState.realPcbImage.data_url}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>`;
+  } else {
+    inner += `
+      <defs>
+        <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.07)" stroke-width="1"/>
+        </pattern>
+      </defs>
+      <rect x="0" y="0" width="${W}" height="${H}" fill="url(#grid)"/>
+    `;
+    // 1. Real Board Outline (Layer 11)
+    const outlines = geom.outlines || [];
+    if (outlines.length > 0) {
+      outlines.forEach(poly => {
+        const pts = poly.map(pt => `${tx(pt[0]).toFixed(1)},${ty(pt[1]).toFixed(1)}`).join(' ');
+        inner += `<polygon points="${pts}" fill="#0a2e23" fill-opacity="0.72" stroke="#eab308" stroke-width="${(1.8 * invZ).toFixed(2)}"/>`;
+      });
+    } else {
+      inner += `<rect x="24" y="24" width="${W - 48}" height="${H - 48}" rx="10" fill="#0c3b2e" stroke="#22c55e" stroke-opacity="0.55" stroke-width="2"/>`;
+    }
+    // 2. Real Copper Tracks (Top Red / Bottom Blue)
+    (geom.tracks || []).forEach(tr => {
+      const color = tr[4] === 1 ? '#ef4444' : '#3b82f6';
+      const sw = Math.max(0.7 * invZ, Math.min(tr[5] * scaleX, 3.5 * invZ));
+      inner += `<line x1="${tx(tr[0]).toFixed(1)}" y1="${ty(tr[1]).toFixed(1)}" x2="${tx(tr[2]).toFixed(1)}" y2="${ty(tr[3]).toFixed(1)}" stroke="${color}" stroke-opacity="0.55" stroke-width="${sw.toFixed(2)}" stroke-linecap="round"/>`;
+    });
+    // 3. Real Vias
+    (geom.vias || []).forEach(v => {
+      const r = Math.max(1.2 * invZ, Math.min((v[2] * scaleX) / 2, 4 * invZ));
+      inner += `<circle cx="${tx(v[0]).toFixed(1)}" cy="${ty(v[1]).toFixed(1)}" r="${r.toFixed(2)}" fill="#cbd5e1" fill-opacity="0.7" stroke="#0f172a" stroke-width="${(0.5 * invZ).toFixed(2)}"/>`;
+    });
+  }
+
+  // 4. Proportionally scaled real component footprints (clickable & never bloated!)
+  const dense = d.components.length > 40;
   d.components.forEach(c => {
     const cx = tx(c.x), cy = ty(c.y);
     const isFault = faults.has(c.designator);
     const isTarget = targets.has(c.designator);
-    const isIc = c.designator.startsWith('U');
-    const rw = isIc ? 48 : (c.designator.startsWith('J') ? 40 : 28);
-    const rh = isIc ? 34 : 18;
-    const fill = isFault ? '#7f1d1d' : (isTarget ? '#1e3a5f' : '#162825');
-    const stroke = isFault ? '#ef4444' : (isTarget ? '#38bdf8' : '#64748b');
-    const sw = (isFault || isTarget) ? 2.4 : 1.2;
-    html += `
+    const sz = compSizes[c.designator];
+    let rw, rh;
+    if (sz) {
+      rw = Math.max(5 * invZ, sz[0] * scaleX);
+      rh = Math.max(4 * invZ, sz[1] * scaleY);
+    } else {
+      const isIc = c.designator.startsWith('U');
+      rw = (dense ? (isIc ? 16 : 9) : (isIc ? 44 : 26)) * invZ;
+      rh = (dense ? (isIc ? 12 : 6) : (isIc ? 30 : 16)) * invZ;
+    }
+
+    const fill = isFault ? 'rgba(239,68,68,0.45)' : (isTarget ? 'rgba(56,189,248,0.32)' : (useImg ? 'rgba(255,255,255,0.01)' : 'rgba(15,23,42,0.72)'));
+    const stroke = isFault ? '#ef4444' : (isTarget ? '#38bdf8' : (useImg ? 'transparent' : '#94a3b8'));
+    const sw = (isFault || isTarget ? 2.2 : 0.8) * invZ;
+    const showLabel = isFault || isTarget || !dense || appState.zoom >= 2.2;
+    const fontSize = Math.max(6, (dense ? 8 : 11) * invZ);
+
+    inner += `
       <g style="cursor:pointer;" onclick="alert('${c.designator} | ${c.mpn || c.value || ''} | 封装: ${c.footprint || '-'} | 引脚网表: ${JSON.stringify(c.pad_nets)}')">
-        <rect x="${cx - rw/2}" y="${cy - rh/2}" width="${rw}" height="${rh}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
-        <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${c.designator}</text>
+        <rect x="${(cx - rw/2).toFixed(1)}" y="${(cy - rh/2).toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${(2 * invZ).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw.toFixed(2)}"/>
+        ${showLabel ? `<text x="${cx.toFixed(1)}" y="${(cy + fontSize * 0.35).toFixed(1)}" text-anchor="middle" fill="${isFault ? '#fecaca' : (isTarget ? '#e0f2fe' : '#e2e8f0')}" font-size="${fontSize.toFixed(1)}" font-weight="700" style="paint-order:stroke;stroke:#020617;stroke-width:${(2.5*invZ).toFixed(1)}px;">${c.designator}</text>` : ''}
       </g>
     `;
   });
 
-  // Black probe marker
+  // 5. Black probe marker (GND)
   if (step && step.black_probe) {
     const bx = tx(step.black_probe.x), by = ty(step.black_probe.y);
-    html += `
-      <circle cx="${bx}" cy="${by}" r="12" fill="none" stroke="#38bdf8" stroke-width="2" class="pulse-blk"/>
-      <circle cx="${bx}" cy="${by}" r="6" fill="#0f172a" stroke="#38bdf8" stroke-width="2.5"/>
-      <text x="${bx + 10}" y="${by - 10}" fill="#7dd3fc" font-size="11" font-weight="700">黑表笔 GND</text>
+    inner += `
+      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="${(14*invZ).toFixed(1)}" fill="none" stroke="#38bdf8" stroke-width="${(2.2*invZ).toFixed(1)}" class="pulse-blk"/>
+      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="${(5.5*invZ).toFixed(1)}" fill="#0f172a" stroke="#38bdf8" stroke-width="${(2.5*invZ).toFixed(1)}"/>
+      <text x="${(bx + 9*invZ).toFixed(1)}" y="${(by - 8*invZ).toFixed(1)}" fill="#7dd3fc" font-size="${(12*invZ).toFixed(1)}" font-weight="800" style="paint-order:stroke;stroke:#020617;stroke-width:${(3*invZ).toFixed(1)}px;">黑表笔 ${step.black_probe.designator}</text>
     `;
   }
-  // Red probe marker
+  // 6. Red probe marker (Target test point)
   if (step && step.red_probe) {
     const rx = tx(step.red_probe.x), ry = ty(step.red_probe.y);
-    html += `
-      <circle cx="${rx}" cy="${ry}" r="12" fill="none" stroke="#ef4444" stroke-width="2.5" class="pulse-red"/>
-      <circle cx="${rx}" cy="${ry}" r="6" fill="#ef4444" stroke="#fff" stroke-width="2"/>
-      <text x="${rx + 10}" y="${ry - 10}" fill="#fca5a5" font-size="12" font-weight="800">红表笔 ${step.red_probe.designator}</text>
+    inner += `
+      <circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="${(15*invZ).toFixed(1)}" fill="none" stroke="#ef4444" stroke-width="${(2.6*invZ).toFixed(1)}" class="pulse-red"/>
+      <circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="${(6*invZ).toFixed(1)}" fill="#ef4444" stroke="#fff" stroke-width="${(2*invZ).toFixed(1)}"/>
+      <text x="${(rx + 9*invZ).toFixed(1)}" y="${(ry - 8*invZ).toFixed(1)}" fill="#fca5a5" font-size="${(13*invZ).toFixed(1)}" font-weight="800" style="paint-order:stroke;stroke:#020617;stroke-width:${(3*invZ).toFixed(1)}px;">红表笔 ${step.red_probe.designator}</text>
     `;
   }
 
-  svg.innerHTML = html;
+  // Apply pan & zoom viewBox
+  const vw = W / appState.zoom;
+  const vh = H / appState.zoom;
+  const vx = (W - vw) / 2 - appState.panX;
+  const vy = (H - vh) / 2 - appState.panY;
+  svg.setAttribute('viewBox', `${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
+  svg.innerHTML = inner;
 }
 
-async function highlightInEda() {
+async function highlightInEda(showPopup = true) {
   if (!appState.loaded) return;
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   const des = appState.highlightFaults.length ? appState.highlightFaults : (step.target_designators || []);
-  const res = await apiPost('/api/eda/highlight', { designators: des });
+  const lbl = document.getElementById('lbl-eda-sync');
+  lbl.textContent = '⏳ 正在向嘉立创EDA发送高亮定位...';
+  const res = await apiPost('/api/eda/highlight', {
+    designators: des,
+    red_probe: step.red_probe || null,
+    black_probe: step.black_probe || null,
+  });
   if (res.ok && res.result && res.result.ok) {
-    alert('已在嘉立创 EDA 中选中并缩放定位器件：' + des.join(', '));
+    const val = res.result.value || {};
+    const matched = (val.matchedDesignators || des).join(', ');
+    lbl.textContent = `✅ 原版EDA已高亮定位 [${matched}] (红圈标记=${val.markerOk ? '已绘制' : '跳过'})`;
+    if (showPopup && !val.matchedCount) {
+      alert('原版EDA中未匹配到位号：' + des.join(', ') + '（请确认原版EDA打开的是同一个工程）');
+    }
   } else {
-    alert('EDA CLI 联动提示：' + ((res.result && res.result.reason) || res.error || '当前处于离线模式，已同步在桌面高精度坐标图中高亮。'));
+    const msg = ((res.result && res.result.reason) || res.error || '当前处于离线模式');
+    lbl.textContent = '⚠️ ' + msg;
+    if (showPopup) alert('嘉立创EDA联动提示：' + msg);
   }
 }
+
+// Mouse wheel zoom & drag pan for PCB SVG
+(function bindPcbZoomPan() {
+  let dragging = false, lastX = 0, lastY = 0;
+  window.addEventListener('DOMContentLoaded', () => {
+    const wrap = document.getElementById('pcb-wrap');
+    if (!wrap) return;
+    wrap.addEventListener('wheel', (e) => {
+      if (!appState.loaded) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.18 : 0.85;
+      appState.zoom = Math.max(0.6, Math.min(12.0, appState.zoom * factor));
+      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+    }, { passive: false });
+    wrap.addEventListener('mousedown', (e) => {
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+      wrap.style.cursor = 'grabbing';
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging || !appState.loaded) return;
+      const dx = (e.clientX - lastX) / appState.zoom;
+      const dy = (e.clientY - lastY) / appState.zoom;
+      lastX = e.clientX; lastY = e.clientY;
+      appState.panX += dx; appState.panY += dy;
+      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+    });
+    window.addEventListener('mouseup', () => {
+      if (dragging) { dragging = false; wrap.style.cursor = 'grab'; }
+    });
+  });
+})();
 
 async function measureLiveDmm() {
   if (!appState.loaded) { alert('请先加载工程'); return; }

@@ -69,6 +69,7 @@ class DesktopState:
         return {
             "summary": ir.to_summary(),
             "components": comps,
+            "pcb_geometry": ir.pcb_geometry,
             "plan": plan.to_dict(),
             "bom_verify": bom,
             "replay_fixtures": list_replay_fixtures(self.cases_dir),
@@ -90,22 +91,74 @@ class DesktopState:
             return {"connected": True, "reading": reading.to_dict(), "message": "实时采数成功"}
 
 
-def _pick_eprj3_dialog() -> str | None:
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
+def _list_directory(dir_path: str | None = None) -> dict[str, Any]:
+    """List Windows/OS drives, subdirectories, and `.eprj3` files for the built-in file explorer modal."""
+    import os
+    import string
 
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        selected = filedialog.askopenfilename(
-            title="选择嘉立创EDA工程文件 (.eprj3)",
-            filetypes=[("EasyEDA Pro Project", "*.eprj3"), ("All Files", "*.*")],
-        )
-        root.destroy()
-        return selected or None
-    except Exception:
-        return None
+    if not dir_path:
+        # Return drive roots + helpful shortcuts on Windows, or / on POSIX
+        drives: list[dict[str, Any]] = []
+        if os.name == "nt":
+            for letter in string.ascii_uppercase:
+                root = Path(f"{letter}:/")
+                if root.exists():
+                    drives.append({"name": f"{letter}:\\", "path": str(root), "kind": "drive", "has_eprj3": False})
+        else:
+            drives.append({"name": "/", "path": "/", "kind": "drive", "has_eprj3": False})
+
+        shortcuts: list[dict[str, Any]] = []
+        for label, cand in [
+            ("当前工作目录", Path.cwd()),
+            ("D:\\LCEDA-Pro", Path("D:/LCEDA-Pro")),
+            ("桌面 (Desktop)", Path.home() / "Desktop"),
+            ("文档 (Documents)", Path.home() / "Documents"),
+        ]:
+            if cand.exists() and cand.is_dir():
+                shortcuts.append({"name": label, "path": str(cand.resolve()), "kind": "shortcut"})
+
+        return {"current_dir": "", "parent_dir": None, "shortcuts": shortcuts, "entries": drives}
+
+    p = Path(dir_path).expanduser().resolve()
+    if not p.exists() or not p.is_dir():
+        raise FileNotFoundError(f"目录不存在: {dir_path}")
+
+    parent = str(p.parent) if p.parent != p else ""
+    entries: list[dict[str, Any]] = []
+    try:
+        items = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+    except PermissionError as exc:
+        raise PermissionError(f"无权限访问目录: {p}") from exc
+
+    for item in items:
+        try:
+            if item.is_dir():
+                if item.name.startswith(".") or item.name in ("$RECYCLE.BIN", "System Volume Information"):
+                    continue
+                has_eprj3 = any(item.glob("*.eprj3"))
+                entries.append(
+                    {
+                        "name": item.name,
+                        "path": str(item),
+                        "kind": "eprj3_dir" if has_eprj3 else "dir",
+                        "has_eprj3": has_eprj3,
+                    }
+                )
+            elif item.suffix.lower() == ".eprj3":
+                entries.append(
+                    {
+                        "name": item.name,
+                        "path": str(item),
+                        "kind": "eprj3_file",
+                        "has_eprj3": True,
+                    }
+                )
+        except OSError:
+            continue
+
+    # Float `.eprj3` files & folders containing `.eprj3` to the top
+    entries.sort(key=lambda e: (0 if e["kind"] == "eprj3_file" else (1 if e["kind"] == "eprj3_dir" else 2), e["name"].lower()))
+    return {"current_dir": str(p), "parent_dir": parent, "shortcuts": [], "entries": entries}
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Path | None = None) -> ThreadingHTTPServer:
@@ -144,15 +197,28 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     cli_det = detect_lceda_cli()
                     eda_connected = False
                     eda_version = None
+                    alive_sessions: list[dict[str, Any]] = []
                     if cli_det.found:
                         try:
-                            doc = EasyEdaCliClient(cli_det.executable).run(["doctor"], timeout_sec=3.0)
+                            client = EasyEdaCliClient(cli_det.executable)
+                            doc = client.run(["doctor"], timeout_sec=3.0)
                             if doc.ok and isinstance(doc.value, dict):
                                 eda_connected = bool(doc.value.get("connected"))
-                                eda_version = doc.value.get("clientVersion") or doc.value.get("version")
+                                eda_version = doc.value.get("bridgeVersion") or doc.value.get("clientVersion") or doc.value.get("version")
+                            if eda_connected:
+                                alive_sessions = [
+                                    {"sessionId": s.get("sessionId"), "path": s.get("path"), "title": s.get("title")}
+                                    for s in client.list_alive_sessions()
+                                    if s.get("path")
+                                ]
                         except Exception:
                             pass
-                    return {"found": cli_det.found, "connected": eda_connected, "version": eda_version}
+                    return {
+                        "found": cli_det.found,
+                        "connected": eda_connected,
+                        "version": eda_version,
+                        "alive_sessions": alive_sessions,
+                    }
 
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     f_eda = pool.submit(_probe_eda)
@@ -197,9 +263,14 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                 )
                 return
 
-            if path == "/api/pick_file":
-                picked = _pick_eprj3_dialog()
-                self._send_json({"ok": True, "path": picked})
+            if path == "/api/fs/list":
+                qs = parse_qs(parsed.query)
+                dir_arg = (qs.get("dir") or [""])[0].strip() or None
+                try:
+                    listing = _list_directory(dir_arg)
+                    self._send_json({"ok": True, **listing})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
 
             if path == "/api/hil/ut61e/poll":
@@ -258,12 +329,34 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         self._send_json({"ok": False, "error": "请先加载一个 `.eprj3` 工程"}, status=400)
                         return
                     designators = list(body.get("designators") or [])
+                    red_probe = body.get("red_probe")
+                    black_probe = body.get("black_probe")
                     try:
                         client = EasyEdaCliClient()
-                        res = client.highlight_designators_in_eda(ir.eprj3_file, designators)
+                        res = client.highlight_designators_in_eda(
+                            ir.eprj3_file,
+                            designators,
+                            red_probe=red_probe,
+                            black_probe=black_probe,
+                            keep_open=True,
+                        )
                         self._send_json({"ok": True, "result": res})
                     except Exception as exc:
                         self._send_json({"ok": False, "error": str(exc)})
+                    return
+
+                if path == "/api/eda/capture_pcb":
+                    with state.lock:
+                        ir = state.active_ir
+                    if ir is None:
+                        self._send_json({"ok": False, "error": "请先加载一个 `.eprj3` 工程"}, status=400)
+                        return
+                    try:
+                        client = EasyEdaCliClient()
+                        cap = client.capture_pcb_canvas_image(ir.eprj3_file)
+                        self._send_json({"ok": bool(cap.get("ok")), **cap})
+                    except Exception as exc:
+                        self._send_json({"ok": False, "reason": str(exc)})
                     return
 
                 if path == "/api/hil/evaluate":

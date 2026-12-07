@@ -145,6 +145,7 @@ class BoardIR:
     nets: dict[str, list[str]] = field(default_factory=dict)
     power_rails: list[PowerRailIR] = field(default_factory=list)
     topology: DebugTopologyIR | None = None
+    pcb_geometry: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
     def to_summary(self) -> dict[str, Any]:

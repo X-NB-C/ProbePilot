@@ -168,73 +168,177 @@ class EasyEdaCliClient:
             cmd.extend(["--args", json.dumps(args, ensure_ascii=False)])
         return self.run(cmd, timeout_sec=max(timeout_ms / 1000.0 + 10.0, 30.0))
 
+    def list_alive_sessions(self) -> list[dict[str, Any]]:
+        """Return currently alive EasyEDA Pro sessions (both user-opened and CLI-opened)."""
+        res = self.session_list()
+        if not res.ok or not isinstance(res.value, list):
+            return []
+        return [s for s in res.value if isinstance(s, dict) and s.get("status") == "alive"]
+
+    def _find_matching_session(self, project_path: str | Path) -> tuple[str | None, bool]:
+        """Return `(session_id, is_existing_session)` matching `project_path` if already open."""
+        target = Path(project_path).resolve()
+        target_str = str(target).replace("\\", "/").lower()
+        target_dir = str(target.parent if target.is_file() else target).replace("\\", "/").lower()
+
+        for s in self.list_alive_sessions():
+            sp = str(s.get("path") or "").replace("\\", "/").lower()
+            if not sp:
+                continue
+            sp_dir = sp.rsplit("/", 1)[0] if sp.endswith(".eprj3") else sp.rstrip("/")
+            if sp == target_str or sp_dir == target_dir:
+                sid = str(s.get("sessionId") or "")
+                if sid:
+                    return sid, True
+        return None, False
+
     def highlight_designators_in_eda(
         self,
         project_path: str | Path,
         designators: list[str],
-        keep_open: bool = False,
+        red_probe: dict[str, Any] | None = None,
+        black_probe: dict[str, Any] | None = None,
+        keep_open: bool = True,
     ) -> dict[str, Any]:
-        """Safely open a CLI-owned EDA session, locate and select target designators, and report result."""
+        """Select, zoom, and draw native EasyEDA Pro red indicator markers on the real PCB canvas."""
         norm_path = Path(project_path).resolve()
-        if not str(norm_path).isascii() or " " in str(norm_path):
-            return {
-                "ok": False,
-                "reason": "路径含中文或空格，CLI 交互要求纯英文无空格路径；请使用桌面内嵌高精度 PCB 坐标视图引导。",
-                "designators": designators,
-            }
+        session_id, reused = self._find_matching_session(norm_path)
 
-        opened = self.open_project(norm_path, headless=False)
-        if not opened.ok or not isinstance(opened.value, dict):
-            return {
-                "ok": False,
-                "reason": f"无法通过 CLI 打开工程: {opened.error}",
-                "designators": designators,
-            }
-
-        session_id = str(opened.value.get("sessionId") or opened.value.get("id") or "")
         if not session_id:
-            return {"ok": False, "reason": "未获取到有效 CLI sessionId", "designators": designators}
+            if not str(norm_path).isascii() or " " in str(norm_path):
+                return {
+                    "ok": False,
+                    "reason": "该工程尚未在嘉立创EDA中打开且路径含中文/空格。请先在嘉立创EDA专业版中打开此工程，再点击联动高亮即可实时定位！",
+                    "designators": designators,
+                }
+            opened = self.open_project(norm_path, headless=False)
+            if not opened.ok or not isinstance(opened.value, dict):
+                return {
+                    "ok": False,
+                    "reason": f"无法通过 CLI 打开工程: {opened.error}",
+                    "designators": designators,
+                }
+            session_id = str(opened.value.get("sessionId") or opened.value.get("id") or "")
+            if not session_id:
+                return {"ok": False, "reason": "未获取到有效 CLI sessionId", "designators": designators}
 
-        js_code = r"""
-        async ({ designators }) => {
-          await eda.dmt_Project.waitForReady?.();
-          const boards = (await eda.dmt_Board.getAllBoardsInfo?.()) || [];
-          let matchedIds = [];
-          if (boards.length > 0 && boards[0]?.pcb?.uuid) {
-            await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
-            const comps = (await eda.pcb_PrimitiveComponent.getAll?.()) || [];
-            for (const c of comps) {
-              const des = c.getState_Designator ? c.getState_Designator() : (c.designator || '');
-              if (designators.includes(String(des))) {
-                const pid = c.getState_PrimitiveId ? c.getState_PrimitiveId() : c.primitiveId;
-                if (pid) matchedIds.push(pid);
-              }
-            }
-            if (matchedIds.length > 0 && eda.pcb_SelectControl?.doSelectPrimitives) {
-              await eda.pcb_SelectControl.doSelectPrimitives(matchedIds);
-              if (eda.dmt_EditorControl?.zoomToSelectedPrimitives) {
-                await eda.dmt_EditorControl.zoomToSelectedPrimitives();
-              }
-            }
-          }
-          return { matchedCount: matchedIds.length, matchedIds };
-        }
-        """
+        # Embed arguments directly into top-level async script body (verified on EasyEDA Pro V4.1.126)
+        des_json = json.dumps([str(d) for d in designators if d], ensure_ascii=False)
+        red_json = json.dumps(red_probe, ensure_ascii=False)
+        js_code = f"""
+const targetDes = {des_json};
+const redProbe = {red_json};
+const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+if (!boards.length || !boards[0]?.pcb?.uuid) {{
+  return {{ matchedCount: 0, reason: '工程中未找到 PCB 文档' }};
+}}
+const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+await eda.pcb_SelectControl.clearSelected();
+
+const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+const matchedIds = [];
+const matchedCoords = [];
+for (const c of comps) {{
+  const d = String(c.getState_Designator ? c.getState_Designator() : '');
+  if (targetDes.includes(d)) {{
+    const pid = c.getState_PrimitiveId ? c.getState_PrimitiveId() : null;
+    if (pid) matchedIds.push(pid);
+    const cx = c.getState_X ? c.getState_X() : null;
+    const cy = c.getState_Y ? c.getState_Y() : null;
+    if (typeof cx === 'number' && typeof cy === 'number') {{
+      matchedCoords.push({{ designator: d, x: cx, y: cy }});
+    }}
+  }}
+}}
+
+let selOk = false;
+let bounds = null;
+if (matchedIds.length > 0) {{
+  selOk = await eda.pcb_SelectControl.doSelectPrimitives(matchedIds);
+  bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
+}}
+
+const markers = [];
+if (redProbe && typeof redProbe.x === 'number' && typeof redProbe.y === 'number') {{
+  markers.push({{ type: 'circle', x: redProbe.x, y: redProbe.y, r: 95 }});
+  markers.push({{ type: 'circle', x: redProbe.x, y: redProbe.y, r: 45 }});
+  markers.push({{ type: 'point', x: redProbe.x, y: redProbe.y }});
+}} else {{
+  for (const pt of matchedCoords.slice(0, 6)) {{
+    markers.push({{ type: 'circle', x: pt.x, y: pt.y, r: 85 }});
+    markers.push({{ type: 'point', x: pt.x, y: pt.y }});
+  }}
+}}
+let markerOk = false;
+if (markers.length > 0) {{
+  markerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
+    markers,
+    {{ r: 255, g: 35, b: 35, alpha: 1 }},
+    5,
+    matchedIds.length === 0,
+    tabId
+  );
+}}
+return {{
+  tabId,
+  matchedCount: matchedIds.length,
+  matchedDesignators: matchedCoords.map(m => m.designator),
+  selOk,
+  markerOk,
+  bounds
+}};
+"""
         try:
-            res = self.invoke(session_id, js_code, args={"designators": designators}, timeout_ms=30000)
+            res = self.invoke(session_id, js_code, timeout_ms=25000)
             return {
                 "ok": res.ok,
+                "reused_live_session": reused,
                 "session_id": session_id,
                 "designators": designators,
                 "value": res.value,
                 "error": res.error,
             }
         finally:
-            if not keep_open:
+            if not reused and not keep_open:
                 try:
                     self.close_session(session_id, destroy=True)
                 except Exception:
                     pass
+
+    def capture_pcb_canvas_image(self, project_path: str | Path) -> dict[str, Any]:
+        """Capture the real 2D rendered PCB PNG image and exact mil-coordinate bounds from EasyEDA Pro."""
+        norm_path = Path(project_path).resolve()
+        session_id, reused = self._find_matching_session(norm_path)
+        if not session_id:
+            return {
+                "ok": False,
+                "reason": "未在嘉立创EDA客户端中检测到该工程的打开窗口（可先在嘉立创EDA中打开此工程，再点「同步真实EDA底图」）。",
+            }
+
+        js_code = """
+const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+if (!boards.length || !boards[0]?.pcb?.uuid) {
+  return { ok: false, reason: '工程中未找到 PCB 文档' };
+}
+const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+const bounds = await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
+const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
+if (!blob) return { ok: false, reason: '未能获取画布图像' };
+const buf = new Uint8Array(await blob.arrayBuffer());
+let binary = '';
+const chunk = 0x8000;
+for (let i = 0; i < buf.length; i += chunk) {
+  binary += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
+}
+const b64 = btoa(binary);
+return { ok: true, mime: blob.type || 'image/png', size: buf.length, bounds, data_url: 'data:' + (blob.type || 'image/png') + ';base64,' + b64 };
+"""
+        res = self.invoke(session_id, js_code, timeout_ms=25000)
+        if not res.ok or not isinstance(res.value, dict) or not res.value.get("ok"):
+            return {"ok": False, "reason": str(res.error or (res.value if isinstance(res.value, dict) else "截图失败"))}
+        return res.value
 
 
 def _extract_json_envelope(text: str) -> dict[str, Any] | None:

@@ -290,9 +290,29 @@ def _parse_pcb_file(
     pcb_comps: dict[str, dict[str, Any]] = {}
     pcb_attrs: dict[str, dict[str, Any]] = {}
     pad_nets: dict[str, dict[str, str]] = {}
+    fp_bboxes: dict[str, tuple[float, float]] = {}
+    fp_pts: dict[str, list[tuple[float, float]]] = {}
+
+    outlines: list[list[list[float]]] = []
+    tracks: list[list[float]] = []
+    vias: list[list[float]] = []
 
     for rec in records:
-        if rec.doc_type != "PCB" or rec.is_tombstone or not rec.payload:
+        if rec.is_tombstone or not rec.payload:
+            continue
+        if rec.doc_type == "FOOTPRINT" and rec.doc_uuid and rec.record_type == "PAD":
+            cx = _to_float(rec.payload.get("centerX"))
+            cy = _to_float(rec.payload.get("centerY"))
+            dp = rec.payload.get("defaultPad") or {}
+            pw = _to_float(dp.get("width")) or 20.0
+            ph = _to_float(dp.get("height")) or 20.0
+            if cx is not None and cy is not None:
+                pts = fp_pts.setdefault(rec.doc_uuid, [])
+                pts.append((cx - pw / 2.0, cy - ph / 2.0))
+                pts.append((cx + pw / 2.0, cy + ph / 2.0))
+            continue
+
+        if rec.doc_type != "PCB":
             continue
         if rec.record_type == "COMPONENT" and rec.record_id:
             pcb_comps[rec.record_id] = rec.payload
@@ -312,12 +332,39 @@ def _parse_pcb_file(
                 net_name = str(rec.payload.get("padNet") or "").strip()
                 if net_name:
                     pad_nets.setdefault(comp_pcb_id, {})[pad_num] = net_name
+        elif rec.record_type == "POLY" and (rec.payload.get("layerId") == 11 or rec.payload.get("polyType") == "BOARD_OUTLINE"):
+            raw_path = rec.payload.get("path") or []
+            poly_pts = _extract_poly_points(raw_path)
+            if len(poly_pts) >= 2:
+                outlines.append(poly_pts)
+        elif rec.record_type == "LINE":
+            lid = rec.payload.get("layerId")
+            sx, sy = _to_float(rec.payload.get("startX")), _to_float(rec.payload.get("startY"))
+            ex, ey = _to_float(rec.payload.get("endX")), _to_float(rec.payload.get("endY"))
+            if sx is not None and sy is not None and ex is not None and ey is not None:
+                if lid == 11:
+                    outlines.append([[round(sx, 2), round(sy, 2)], [round(ex, 2), round(ey, 2)]])
+                elif lid in (1, 2) and len(tracks) < 1800:
+                    w = _to_float(rec.payload.get("width")) or 8.0
+                    tracks.append([round(sx, 2), round(sy, 2), round(ex, 2), round(ey, 2), int(lid), round(w, 2)])
+        elif rec.record_type == "VIA" and len(vias) < 600:
+            vx, vy = _to_float(rec.payload.get("centerX")), _to_float(rec.payload.get("centerY"))
+            vd = _to_float(rec.payload.get("viaDiameter")) or 24.0
+            if vx is not None and vy is not None:
+                vias.append([round(vx, 2), round(vy, 2), round(vd, 2)])
 
+    for fp_uuid, pts in fp_pts.items():
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        fp_bboxes[fp_uuid] = (max(max(xs) - min(xs), 18.0), max(max(ys) - min(ys), 14.0))
+
+    comp_sizes: dict[str, list[float]] = {}
     for pcb_id, payload in pcb_comps.items():
         attrs = pcb_attrs.get(pcb_id, {})
         inline_attrs = payload.get("attrs") or {}
         designator = _clean_str(attrs.get("Designator"))
         unique_id = _clean_str(inline_attrs.get("Unique ID"))
+        fp_uuid = _clean_str(attrs.get("Footprint"))
 
         comp = (by_unique_id.get(unique_id) if unique_id else None) or (
             ir.components.get(designator) if designator else None
@@ -329,21 +376,35 @@ def _parse_pcb_file(
             ir.components[designator] = comp
 
         comp_pad_nets = pad_nets.get(pcb_id, {})
+        angle = _to_float(payload.get("angle")) or 0.0
         comp.pcb = PcbPlacementIR(
             pcb_file=str(epcb_path),
             pcb_id=pcb_id,
             x=_to_float(payload.get("x")) or 0.0,
             y=_to_float(payload.get("y")) or 0.0,
-            angle=_to_float(payload.get("angle")) or 0.0,
+            angle=angle,
             layer_id=int(payload.get("layerId") or 1),
             pad_nets=comp_pad_nets,
         )
+        if fp_uuid and fp_uuid in fp_bboxes:
+            bw, bh = fp_bboxes[fp_uuid]
+            if int(round(abs(angle))) % 180 == 90:
+                bw, bh = bh, bw
+            comp_sizes[comp.designator] = [round(bw, 1), round(bh, 1)]
 
         for pad_num, net_name in comp_pad_nets.items():
             pin_ref = f"{comp.designator}.{pad_num}"
             net_list = ir.nets.setdefault(net_name, [])
             if pin_ref not in net_list:
                 net_list.append(pin_ref)
+
+    if outlines or tracks or vias or comp_sizes:
+        ir.pcb_geometry = {
+            "outlines": outlines,
+            "tracks": tracks,
+            "vias": vias,
+            "comp_sizes": comp_sizes,
+        }
 
 
 def _detect_power_rails(nets: dict[str, list[str]]) -> list[PowerRailIR]:
@@ -615,9 +676,16 @@ def _extract_debug_topology(ir: BoardIR) -> DebugTopologyIR:
             pnum = next((k for k, v in (comp.pcb.pad_nets if comp.pcb else {}).items() if v == led.drive_net), "1")
             _add_tp(f"指示灯 {led.led_designator} ({led.mcu_pin_name or led.drive_net})", led.drive_net, comp, pnum, "led")
 
-    # 4. Compute PCB bounding box
-    xs = [c.pcb.x for c in ir.components.values() if c.pcb is not None]
-    ys = [c.pcb.y for c in ir.components.values() if c.pcb is not None]
+    # 4. Compute PCB bounding box (prefer real board outline if present)
+    xs: list[float] = []
+    ys: list[float] = []
+    for poly in (ir.pcb_geometry.get("outlines") or []):
+        for pt in poly:
+            xs.append(float(pt[0]))
+            ys.append(float(pt[1]))
+    if not xs:
+        xs = [c.pcb.x for c in ir.components.values() if c.pcb is not None]
+        ys = [c.pcb.y for c in ir.components.values() if c.pcb is not None]
     if not xs:
         xs = [c.sch_x for c in ir.components.values() if c.sch_x is not None]
         ys = [c.sch_y for c in ir.components.values() if c.sch_y is not None]
@@ -717,6 +785,21 @@ def _clean_str(val: Any) -> str | None:
         return None
     s = str(val).strip()
     return s if s and s != "-" else None
+
+
+def _extract_poly_points(raw_path: list[Any]) -> list[list[float]]:
+    """Extract numeric (x, y) vertices from an EasyEDA Pro POLY path array."""
+    pts: list[list[float]] = []
+    i = 0
+    n = len(raw_path)
+    while i < n:
+        cur = raw_path[i]
+        if isinstance(cur, (int, float)) and i + 1 < n and isinstance(raw_path[i + 1], (int, float)):
+            pts.append([round(float(cur), 2), round(float(raw_path[i + 1]), 2)])
+            i += 2
+        else:
+            i += 1
+    return pts
 
 
 def _to_float(val: Any) -> float | None:
