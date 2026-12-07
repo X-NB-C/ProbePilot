@@ -225,9 +225,11 @@ class EasyEdaCliClient:
         # Embed arguments directly into top-level async script body (verified on EasyEDA Pro V4.1.126)
         des_json = json.dumps([str(d) for d in designators if d], ensure_ascii=False)
         red_json = json.dumps(red_probe, ensure_ascii=False)
+        blk_json = json.dumps(black_probe, ensure_ascii=False)
         js_code = f"""
 const targetDes = {des_json};
 const redProbe = {red_json};
+const blackProbe = {blk_json};
 const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
 if (!boards.length || !boards[0]?.pcb?.uuid) {{
   return {{ matchedCount: 0, reason: '工程中未找到 PCB 文档' }};
@@ -237,55 +239,116 @@ await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
 await eda.pcb_SelectControl.clearSelected();
 
 const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
-const matchedIds = [];
-const matchedCoords = [];
+const compMap = new Map();
 for (const c of comps) {{
   const d = String(c.getState_Designator ? c.getState_Designator() : '');
-  if (targetDes.includes(d)) {{
-    const pid = c.getState_PrimitiveId ? c.getState_PrimitiveId() : null;
-    if (pid) matchedIds.push(pid);
-    const cx = c.getState_X ? c.getState_X() : null;
-    const cy = c.getState_Y ? c.getState_Y() : null;
-    if (typeof cx === 'number' && typeof cy === 'number') {{
-      matchedCoords.push({{ designator: d, x: cx, y: cy }});
-    }}
+  if (d) compMap.set(d, c);
+}}
+
+async function resolvePin(probe) {{
+  if (!probe || !probe.designator) return null;
+  const c = compMap.get(String(probe.designator));
+  if (!c) return null;
+  const cPid = c.getState_PrimitiveId ? c.getState_PrimitiveId() : null;
+  if (!cPid) return null;
+  const pins = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cPid)) || [];
+  let chosen = null;
+  if (probe.pad != null && String(probe.pad) !== '') {{
+    chosen = pins.find(p => String(p.getState_PadNumber?.() || '') === String(probe.pad));
+  }}
+  if (!chosen && probe.net) {{
+    chosen = pins.find(p => String(p.getState_Net?.() || '') === String(probe.net));
+  }}
+  if (!chosen && pins.length > 0) chosen = pins[0];
+  if (!chosen) return null;
+  return {{
+    designator: String(probe.designator),
+    padNumber: String(chosen.getState_PadNumber?.() || probe.pad || ''),
+    net: String(chosen.getState_Net?.() || probe.net || ''),
+    padId: chosen.getState_PrimitiveId?.() || null,
+    compId: cPid,
+    x: chosen.getState_X?.(),
+    y: chosen.getState_Y?.(),
+  }};
+}}
+
+const redPin = await resolvePin(redProbe);
+const blackPin = await resolvePin(blackProbe);
+
+// Select exact target pad(s) if resolved, else fall back to target components
+const selectIds = [];
+if (redPin && redPin.padId) selectIds.push(redPin.padId);
+if (selectIds.length === 0) {{
+  for (const d of targetDes) {{
+    const c = compMap.get(d);
+    const pid = c?.getState_PrimitiveId?.();
+    if (pid) selectIds.push(pid);
   }}
 }}
 
 let selOk = false;
 let bounds = null;
-if (matchedIds.length > 0) {{
-  selOk = await eda.pcb_SelectControl.doSelectPrimitives(matchedIds);
+if (selectIds.length > 0) {{
+  selOk = await eda.pcb_SelectControl.doSelectPrimitives(selectIds);
+}}
+
+// Zoom smartly: frame both red & black pads if nearby (<= 450 mil), else frame red pad with generous context
+if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
+  let minX = redPin.x, maxX = redPin.x, minY = redPin.y, maxY = redPin.y;
+  if (blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number') {{
+    const dist = Math.hypot(blackPin.x - redPin.x, blackPin.y - redPin.y);
+    if (dist <= 450) {{
+      minX = Math.min(minX, blackPin.x);
+      maxX = Math.max(maxX, blackPin.x);
+      minY = Math.min(minY, blackPin.y);
+      maxY = Math.max(maxY, blackPin.y);
+    }}
+  }}
+  const margin = Math.max(120, Math.max(maxX - minX, maxY - minY) * 0.65);
+  bounds = await eda.dmt_EditorControl.zoomToRegion(minX - margin, maxX + margin, maxY + margin, minY - margin, tabId);
+}} else if (selectIds.length > 0) {{
   bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
 }}
 
-const markers = [];
-if (redProbe && typeof redProbe.x === 'number' && typeof redProbe.y === 'number') {{
-  markers.push({{ type: 'circle', x: redProbe.x, y: redProbe.y, r: 95 }});
-  markers.push({{ type: 'circle', x: redProbe.x, y: redProbe.y, r: 45 }});
-  markers.push({{ type: 'point', x: redProbe.x, y: redProbe.y }});
-}} else {{
-  for (const pt of matchedCoords.slice(0, 6)) {{
-    markers.push({{ type: 'circle', x: pt.x, y: pt.y, r: 85 }});
-    markers.push({{ type: 'point', x: pt.x, y: pt.y }});
-  }}
-}}
-let markerOk = false;
-if (markers.length > 0) {{
-  markerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
-    markers,
-    {{ r: 255, g: 35, b: 35, alpha: 1 }},
-    5,
-    matchedIds.length === 0,
+// Draw tight native RED double-ring on exact RED probe pad + CYAN ring on exact BLACK GND pad
+let redMarkerOk = false;
+let blackMarkerOk = false;
+if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
+  redMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
+    [
+      {{ type: 'circle', x: redPin.x, y: redPin.y, r: 22 }},
+      {{ type: 'circle', x: redPin.x, y: redPin.y, r: 10 }},
+      {{ type: 'point', x: redPin.x, y: redPin.y }}
+    ],
+    {{ r: 255, g: 30, b: 30, alpha: 1 }},
+    4,
+    false,
     tabId
   );
 }}
+if (blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number') {{
+  blackMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
+    [
+      {{ type: 'circle', x: blackPin.x, y: blackPin.y, r: 22 }},
+      {{ type: 'point', x: blackPin.x, y: blackPin.y }}
+    ],
+    {{ r: 0, g: 215, b: 255, alpha: 1 }},
+    4,
+    false,
+    tabId
+  );
+}}
+
 return {{
   tabId,
-  matchedCount: matchedIds.length,
-  matchedDesignators: matchedCoords.map(m => m.designator),
+  matchedCount: selectIds.length,
+  matchedDesignators: targetDes,
+  redPin,
+  blackPin,
   selOk,
-  markerOk,
+  markerOk: redMarkerOk || blackMarkerOk,
+  redMarkerOk,
+  blackMarkerOk,
   bounds
 }};
 """

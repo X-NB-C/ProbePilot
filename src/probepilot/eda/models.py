@@ -27,6 +27,7 @@ class PcbPlacementIR:
     angle: float
     layer_id: int
     pad_nets: dict[str, str] = field(default_factory=dict)
+    pad_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

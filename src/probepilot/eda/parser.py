@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Iterator
@@ -292,6 +293,7 @@ def _parse_pcb_file(
     pad_nets: dict[str, dict[str, str]] = {}
     fp_bboxes: dict[str, tuple[float, float]] = {}
     fp_pts: dict[str, list[tuple[float, float]]] = {}
+    fp_pads: dict[str, dict[str, tuple[float, float]]] = {}
 
     outlines: list[list[list[float]]] = []
     tracks: list[list[float]] = []
@@ -303,6 +305,7 @@ def _parse_pcb_file(
         if rec.doc_type == "FOOTPRINT" and rec.doc_uuid and rec.record_type == "PAD":
             cx = _to_float(rec.payload.get("centerX"))
             cy = _to_float(rec.payload.get("centerY"))
+            pnum = _clean_str(rec.payload.get("num"))
             dp = rec.payload.get("defaultPad") or {}
             pw = _to_float(dp.get("width")) or 20.0
             ph = _to_float(dp.get("height")) or 20.0
@@ -310,6 +313,8 @@ def _parse_pcb_file(
                 pts = fp_pts.setdefault(rec.doc_uuid, [])
                 pts.append((cx - pw / 2.0, cy - ph / 2.0))
                 pts.append((cx + pw / 2.0, cy + ph / 2.0))
+                if pnum:
+                    fp_pads.setdefault(rec.doc_uuid, {})[pnum] = (cx, cy)
             continue
 
         if rec.doc_type != "PCB":
@@ -377,14 +382,30 @@ def _parse_pcb_file(
 
         comp_pad_nets = pad_nets.get(pcb_id, {})
         angle = _to_float(payload.get("angle")) or 0.0
+        comp_x = _to_float(payload.get("x")) or 0.0
+        comp_y = _to_float(payload.get("y")) or 0.0
+        layer_id = int(payload.get("layerId") or 1)
+
+        # Compute exact world (x, y) for every pad from embedded FOOTPRINT geometry
+        world_pads: dict[str, tuple[float, float]] = {}
+        if fp_uuid and fp_uuid in fp_pads:
+            rad = math.radians(angle)
+            cos_a, sin_a = math.cos(rad), math.sin(rad)
+            for pnum, (lx, ly) in fp_pads[fp_uuid].items():
+                mx = -lx if layer_id == 2 else lx
+                wx = comp_x + mx * cos_a - ly * sin_a
+                wy = comp_y + mx * sin_a + ly * cos_a
+                world_pads[pnum] = (round(wx, 2), round(wy, 2))
+
         comp.pcb = PcbPlacementIR(
             pcb_file=str(epcb_path),
             pcb_id=pcb_id,
-            x=_to_float(payload.get("x")) or 0.0,
-            y=_to_float(payload.get("y")) or 0.0,
+            x=comp_x,
+            y=comp_y,
             angle=angle,
-            layer_id=int(payload.get("layerId") or 1),
+            layer_id=layer_id,
             pad_nets=comp_pad_nets,
+            pad_coords=world_pads,
         )
         if fp_uuid and fp_uuid in fp_bboxes:
             bw, bh = fp_bboxes[fp_uuid]
@@ -619,8 +640,11 @@ def _extract_debug_topology(ir: BoardIR) -> DebugTopologyIR:
         if key in added_keys:
             return
         added_keys.add(key)
-        px = comp.pcb.x if comp.pcb else (comp.sch_x or 0.0)
-        py = comp.pcb.y if comp.pcb else (comp.sch_y or 0.0)
+        if comp.pcb and pad_num and pad_num in comp.pcb.pad_coords:
+            px, py = comp.pcb.pad_coords[pad_num]
+        else:
+            px = comp.pcb.x if comp.pcb else (comp.sch_x or 0.0)
+            py = comp.pcb.y if comp.pcb else (comp.sch_y or 0.0)
         layer = comp.pcb.layer_id if comp.pcb else 1
         test_points.append(
             TestPointIR(

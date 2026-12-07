@@ -966,8 +966,9 @@ async function highlightInEda(showPopup = true) {
   });
   if (res.ok && res.result && res.result.ok) {
     const val = res.result.value || {};
-    const matched = (val.matchedDesignators || des).join(', ');
-    lbl.textContent = `✅ 原版EDA已高亮定位 [${matched}] (红圈标记=${val.markerOk ? '已绘制' : '跳过'})`;
+    const rp = val.redPin ? `红表笔 ${val.redPin.designator} 第${val.redPin.padNumber}脚(${val.redPin.net})` : (des.join(', '));
+    const bp = val.blackPin ? ` ｜ 黑表笔 ${val.blackPin.designator} 第${val.blackPin.padNumber}脚(${val.blackPin.net})` : '';
+    lbl.textContent = `✅ 原版EDA已精准锁定焊盘：${rp}${bp}`;
     if (showPopup && !val.matchedCount) {
       alert('原版EDA中未匹配到位号：' + des.join(', ') + '（请确认原版EDA打开的是同一个工程）');
     }

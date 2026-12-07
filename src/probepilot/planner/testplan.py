@@ -46,6 +46,43 @@ class DebugTestPlan:
         }
 
 
+def _find_nearest_gnd_probe(
+    ir: BoardIR,
+    target_designator: str,
+    target_x: float,
+    target_y: float,
+    fallback_black: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Pick the most ergonomic GND pad: prefer a GND pad on the same component, else nearest GND pad on PCB."""
+    gnd_nets = {r.net_name for r in ir.power_rails if r.kind == "ground"}
+    if not gnd_nets:
+        return fallback_black
+
+    # 1. Check same component first (ideal for 2-pin decoupling caps like C12.2=+2.5V / C12.1=GND)
+    comp = ir.components.get(target_designator)
+    if comp and comp.pcb:
+        for pnum, net in comp.pcb.pad_nets.items():
+            if net in gnd_nets:
+                px, py = comp.pcb.pad_coords.get(pnum, (comp.pcb.x, comp.pcb.y))
+                return {"designator": comp.designator, "pad": pnum, "net": net, "x": px, "y": py}
+
+    # 2. Otherwise pick nearest GND pad on the board
+    best: tuple[float, dict[str, Any]] | None = None
+    for gnet in gnd_nets:
+        for pin_ref in ir.nets.get(gnet, []):
+            des, pnum = pin_ref.split(".", 1)
+            c = ir.components.get(des)
+            if not c or not c.pcb:
+                continue
+            px, py = c.pcb.pad_coords.get(pnum, (c.pcb.x, c.pcb.y))
+            dist2 = (px - target_x) ** 2 + (py - target_y) ** 2
+            cand = {"designator": des, "pad": pnum, "net": gnet, "x": px, "y": py}
+            if best is None or dist2 < best[0]:
+                best = (dist2, cand)
+
+    return best[1] if best else fallback_black
+
+
 def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
     """Build a deterministic, safety-first hardware bring-up & debugging plan from `BoardIR`."""
     topo = ir.topology
@@ -56,7 +93,7 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
     order = 1
 
     gnd_tp = next((tp for tp in topo.test_points if tp.role == "gnd"), None)
-    black_probe = (
+    default_black = (
         {
             "designator": gnd_tp.designator,
             "pad": gnd_tp.pad_number,
@@ -69,12 +106,14 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
     )
 
     power_tps = [tp for tp in topo.test_points if tp.role == "power"]
-    # Sort power rails from higher input rail (e.g. 5V) to regulated rail (e.g. 3.3V)
     power_tps.sort(key=lambda t: abs(t.expected_voltage or 0.0), reverse=True)
 
     # Step 1: Cold resistance check before powering on (prevent magic smoke!)
     primary_rail = power_tps[-1] if power_tps else None
     if primary_rail is not None:
+        blk = _find_nearest_gnd_probe(ir, primary_rail.designator, primary_rail.x, primary_rail.y, default_black)
+        blk_lbl = f"{blk['designator']} 第{blk['pad']}脚 ({blk['net']})" if blk else "GND"
+        red_lbl = f"{primary_rail.designator} 第{primary_rail.pad_number or '1'}脚 ({primary_rail.net_name})"
         steps.append(
             DebugStep(
                 step_id=f"STEP_{order:02d}",
@@ -82,11 +121,11 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
                 phase="cold_check",
                 title=f"断电冷测：{primary_rail.net_name} 对地阻值防短路",
                 instruction=(
-                    f"【严禁上电】将万用表拨至电阻/蜂鸣档，黑表笔接 {black_probe['designator'] if black_probe else 'GND'}，"
-                    f"红表笔点触 {primary_rail.designator}（{primary_rail.net_name}）。确认对地阻值 > 20Ω 无短路后再上电。"
+                    f"【严禁上电】将万用表拨至电阻/蜂鸣档，红表笔点触【{red_lbl}】，"
+                    f"黑表笔点触【{blk_lbl}】。确认对地阻值 > 20Ω 无短路后再上电。"
                 ),
                 instrument="ut61eplus_ohm",
-                target_designators=[primary_rail.designator] + ([gnd_tp.designator] if gnd_tp else []),
+                target_designators=list(dict.fromkeys([primary_rail.designator] + ([blk["designator"]] if blk else []))),
                 red_probe={
                     "designator": primary_rail.designator,
                     "pad": primary_rail.pad_number,
@@ -94,7 +133,7 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
                     "x": primary_rail.x,
                     "y": primary_rail.y,
                 },
-                black_probe=black_probe,
+                black_probe=blk,
                 net_name=primary_rail.net_name,
                 expected={"metric": "resistance_ohm", "min": 20.0, "unit": "Ω"},
                 safety_tip="若阻值 < 10Ω 切勿通电，优先排查去耦电容焊锡桥连或 LDO/MCU 反焊。",
@@ -118,6 +157,9 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
             else {"metric": "dc_voltage_v", "unit": "V"}
         )
         v_desc = f"{nom:g}V (±6%)" if nom is not None else "标称直流电压"
+        blk = _find_nearest_gnd_probe(ir, tp.designator, tp.x, tp.y, default_black)
+        blk_lbl = f"{blk['designator']} 第{blk['pad']}脚 ({blk['net']})" if blk else "GND"
+        red_lbl = f"{tp.designator} 第{tp.pad_number or '1'}脚 ({tp.net_name})"
         steps.append(
             DebugStep(
                 step_id=f"STEP_{order:02d}",
@@ -125,11 +167,11 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
                 phase="power_check",
                 title=f"上电实测：{tp.net_name} 直流供电电压",
                 instruction=(
-                    f"给板卡上电，万用表拨至 DCV 档。黑表笔接参考地 {black_probe['designator'] if black_probe else 'GND'}，"
-                    f"红表笔测量 {tp.designator}（{tp.net_name}），预期读数 {v_desc}。"
+                    f"给板卡上电，万用表拨至 DCV 档。红表笔点触【{red_lbl}】，"
+                    f"黑表笔点触【{blk_lbl}】，预期读数 {v_desc}。"
                 ),
                 instrument="ut61eplus_dcv",
-                target_designators=[tp.designator] + ([gnd_tp.designator] if gnd_tp else []),
+                target_designators=list(dict.fromkeys([tp.designator] + ([blk["designator"]] if blk else []))),
                 red_probe={
                     "designator": tp.designator,
                     "pad": tp.pad_number,
@@ -137,13 +179,15 @@ def generate_debug_plan(ir: BoardIR) -> DebugTestPlan:
                     "x": tp.x,
                     "y": tp.y,
                 },
-                black_probe=black_probe,
+                black_probe=blk,
                 net_name=tp.net_name,
                 expected=expected,
                 safety_tip="如读数呈负值，软件将自动触发【表笔/电源接反】告警。",
             )
         )
         order += 1
+
+    black_probe = default_black
 
     # Step: Ripple check for LDO / Buck regulator outputs
     for reg in topo.regulators:
