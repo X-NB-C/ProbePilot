@@ -275,42 +275,36 @@ async function resolvePin(probe) {{
 const redPin = await resolvePin(redProbe);
 const blackPin = await resolvePin(blackProbe);
 
-// Select exact target pad(s) if resolved, else fall back to target components
-const selectIds = [];
-if (redPin && redPin.padId) selectIds.push(redPin.padId);
-if (selectIds.length === 0) {{
+// Step 1: Zoom tightly onto the target component via native zoomToSelectedPrimitives (crisp magnification!)
+let zoomIds = [];
+if (redPin && redPin.compId) {{
+  zoomIds.push(redPin.compId);
+}} else {{
   for (const d of targetDes) {{
     const c = compMap.get(d);
     const pid = c?.getState_PrimitiveId?.();
-    if (pid) selectIds.push(pid);
+    if (pid) zoomIds.push(pid);
   }}
 }}
 
-let selOk = false;
 let bounds = null;
-if (selectIds.length > 0) {{
-  selOk = await eda.pcb_SelectControl.doSelectPrimitives(selectIds);
-}}
-
-// Zoom smartly: frame both red & black pads if nearby (<= 450 mil), else frame red pad with generous context
-if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
-  let minX = redPin.x, maxX = redPin.x, minY = redPin.y, maxY = redPin.y;
-  if (blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number') {{
-    const dist = Math.hypot(blackPin.x - redPin.x, blackPin.y - redPin.y);
-    if (dist <= 450) {{
-      minX = Math.min(minX, blackPin.x);
-      maxX = Math.max(maxX, blackPin.x);
-      minY = Math.min(minY, blackPin.y);
-      maxY = Math.max(maxY, blackPin.y);
-    }}
-  }}
-  const margin = Math.max(120, Math.max(maxX - minX, maxY - minY) * 0.65);
-  bounds = await eda.dmt_EditorControl.zoomToRegion(minX - margin, maxX + margin, maxY + margin, minY - margin, tabId);
-}} else if (selectIds.length > 0) {{
+if (zoomIds.length > 0) {{
+  await eda.pcb_SelectControl.doSelectPrimitives(zoomIds);
   bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
 }}
 
-// Draw tight native RED double-ring on exact RED probe pad + CYAN ring on exact BLACK GND pad
+// Step 2: Lock final selection specifically onto the exact target pad (not the whole component body)
+const selectIds = [];
+if (redPin && redPin.padId) selectIds.push(redPin.padId);
+if (selectIds.length === 0) selectIds.push(...zoomIds);
+
+let selOk = false;
+if (selectIds.length > 0) {{
+  await eda.pcb_SelectControl.clearSelected();
+  selOk = await eda.pcb_SelectControl.doSelectPrimitives(selectIds);
+}}
+
+// Step 3: Draw tight native RED double-ring on exact RED probe pad + CYAN ring on exact BLACK GND pad
 let redMarkerOk = false;
 let blackMarkerOk = false;
 if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
