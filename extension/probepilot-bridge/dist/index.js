@@ -269,7 +269,7 @@ var edaEsbuildExportName = (() => {
       return;
     }
 
-    // 2D PCB canvas: zoom to show both pads + animate REAL Red & Black multimeter probes directly onto the exact pads!
+    // 2D PCB canvas: zoom cleanly onto component + select exact red pad + draw crisp RED & CYAN double rings!
     const tabId = pcbUuid ? await eda.dmt_EditorControl.openDocument(pcbUuid) : undefined;
     const redInfo = await resolvePinOnBoard(cmd.red_probe, fallbackDes);
     const blkInfo = cmd.black_probe ? await resolvePinOnBoard(cmd.black_probe, '') : null;
@@ -278,47 +278,44 @@ var edaEsbuildExportName = (() => {
     const rx = redInfo.pin.x;
     const ry = redInfo.pin.y;
     const hasBlk = Boolean(blkInfo && Number.isFinite(blkInfo.pin.x) && Number.isFinite(blkInfo.pin.y));
-    const bx = hasBlk ? blkInfo.pin.x : rx - 90;
-    const by = hasBlk ? blkInfo.pin.y : ry;
-    const padSpan = hasBlk ? Math.hypot(rx - bx, ry - by) : 100;
-    const u = Math.max(60, Math.min(padSpan * 0.9, 190));
 
     try {
-      const cx = hasBlk ? (rx + bx) / 2 : rx;
-      const cy = hasBlk ? (ry + by) / 2 : ry;
-      const halfX = Math.max(Math.abs(rx - bx) * 0.65 + u * 1.45, 220);
-      const halfY = Math.max(Math.abs(ry - by) * 0.65 + u * 1.55, 210);
-      if (eda.dmt_EditorControl.zoomToRegion) {
-        await eda.dmt_EditorControl.zoomToRegion(cx - halfX, cx + halfX, cy + halfY + u * 0.45, cy - halfY * 0.75, tabId);
+      await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+      await eda.pcb_SelectControl.clearSelected();
+      await eda.pcb_SelectControl.doSelectPrimitives([redInfo.compId]);
+      if (eda.dmt_EditorControl.zoomToSelectedPrimitives) {
+        await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
       }
       await eda.pcb_SelectControl.clearSelected();
       await eda.pcb_SelectControl.doSelectPrimitives([redInfo.pin.primitiveId]);
+      await eda.dmt_EditorControl.generateIndicatorMarkers(
+        [
+          { type: 'circle', x: rx, y: ry, r: 22 },
+          { type: 'circle', x: rx, y: ry, r: 10 },
+          { type: 'point', x: rx, y: ry },
+        ],
+        { r: 255, g: 38, b: 38, alpha: 1.0 },
+        4,
+        false,
+        tabId
+      );
+      if (hasBlk) {
+        await eda.dmt_EditorControl.generateIndicatorMarkers(
+          [
+            { type: 'circle', x: blkInfo.pin.x, y: blkInfo.pin.y, r: 22 },
+            { type: 'circle', x: blkInfo.pin.x, y: blkInfo.pin.y, r: 10 },
+            { type: 'point', x: blkInfo.pin.x, y: blkInfo.pin.y },
+          ],
+          { r: 0, g: 215, b: 255, alpha: 1.0 },
+          4,
+          false,
+          tabId
+        );
+      }
     } catch (_) {}
 
-    // Silky 8-frame touchdown animation directly on EasyEDA Pro's real PCB canvas!
-    const myAnim = ++animVersion;
-    const frames = [
-      [1.00, 0.50],
-      [0.72, 0.66],
-      [0.44, 0.80],
-      [0.18, 0.94],
-      [0.03, 1.24],
-      [0.00, 1.40],
-      [0.00, 1.15],
-      [0.00, 1.00],
-    ];
-    for (let i = 0; i < frames.length; i++) {
-      if (myAnim !== animVersion) break;
-      try {
-        await drawNativeProbesFrame(tabId, rx, ry, bx, by, hasBlk, u, frames[i][0], frames[i][1]);
-      } catch (_) {
-        break;
-      }
-      if (i < frames.length - 1) await new Promise((r) => setTimeout(r, 48));
-    }
-
     toast(
-      `🔴 红笔已扎 ${redInfo.designator}.${redInfo.pin.padNumber} · ⚫ 黑笔 ${hasBlk ? blkInfo.designator + '.' + blkInfo.pin.padNumber : 'GND'}`,
+      `🔴 红笔 ${redInfo.designator}.${redInfo.pin.padNumber} · ⚫ 黑笔 ${hasBlk ? blkInfo.designator + '.' + blkInfo.pin.padNumber : 'GND'}`,
       'info',
       2
     );
