@@ -540,7 +540,9 @@ if (!boards.length || !boards[0]?.pcb?.uuid) {
 }
 const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
 await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+await eda.pcb_SelectControl.clearSelected();
 const bounds = await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
+await new Promise(r => setTimeout(r, 300));
 const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
 if (!blob) return { ok: false, reason: '未能获取画布图像' };
 const buf = new Uint8Array(await blob.arrayBuffer());
