@@ -3,525 +3,630 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ProbePilot（智测领航）— AI 硬件调试与实物联调桌面副驾</title>
+<title>ProbePilot（智测领航）— AI 硬件调试桌面副驾</title>
 <style>
   :root {
-    --bg: #0b1120;
-    --panel: #111827;
-    --panel-2: #162033;
-    --border: #24324a;
-    --text: #e5edf8;
-    --muted: #8fa3bf;
+    --bg: #080d18;
+    --surface: #0f1726;
+    --surface-2: #162135;
+    --surface-3: #1d2b44;
+    --border: #23334d;
+    --border-hi: #35507a;
+    --text: #e6eefb;
+    --muted: #8aa0bd;
     --accent: #38bdf8;
     --green: #22c55e;
     --amber: #f59e0b;
     --red: #ef4444;
-    --pcb-bg: #0c3b2e;
-    --pcb-border: #1e7a5d;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
+  html, body {
+    height: 100vh; width: 100vw; overflow: hidden;
     font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    overflow-x: hidden;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column;
   }
-  /* Header */
-  header {
-    background: linear-gradient(90deg, #0f172a 0%, #13223a 100%);
-    border-bottom: 1px solid var(--border);
-    padding: 10px 18px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+
+  /* Custom sleek scrollbars */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #263752; border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3b537a; }
+
+  /* Fixed Top App Bar (48px) */
+  header.topbar {
+    height: 48px; flex-shrink: 0;
+    background: #0b1220; border-bottom: 1px solid var(--border);
+    padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand-logo {
-    width: 34px; height: 34px; border-radius: 9px;
-    background: linear-gradient(135deg, #0284c7, #22c55e);
-    display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #05111d;
+  .top-left, .top-center, .top-right { display: flex; align-items: center; gap: 8px; }
+  .logo-box {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: linear-gradient(135deg, #0ea5e9, #22c55e);
+    display: grid; place-items: center; font-weight: 900; font-size: 13px; color: #05111d;
   }
-  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
-  .brand small { display: block; font-size: 11px; color: var(--muted); }
-  .status-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .pill {
-    font-size: 12px; padding: 4px 10px; border-radius: 999px;
-    background: #172338; border: 1px solid var(--border); color: var(--muted);
-    display: inline-flex; align-items: center; gap: 6px;
+  .brand-title { font-size: 14px; font-weight: 800; letter-spacing: .3px; }
+  .brand-ver { font-size: 10px; color: var(--accent); background: rgba(56,189,248,.12); padding: 1px 6px; border-radius: 999px; }
+
+  .nav-pills { display: flex; gap: 4px; background: #0f192b; padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+  .nav-btn {
+    background: transparent; color: var(--muted); border: none; border-radius: 6px;
+    padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; transition: all .15s;
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
-  .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .nav-btn:hover { color: var(--text); background: #17253d; }
+  .nav-btn.active { color: #fff; background: #1d3557; box-shadow: inset 0 0 0 1px #36649e; }
+
+  /* Status Icons */
+  .hw-icons { display: flex; align-items: center; gap: 6px; }
+  .hw-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; color: var(--muted); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 999px; padding: 4px 9px;
+    cursor: pointer; transition: border-color .15s;
+  }
+  .hw-chip:hover { border-color: var(--accent); color: var(--text); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; flex-shrink: 0; }
+  .dot.ok { background: var(--green); box-shadow: 0 0 7px var(--green); }
   .dot.warn { background: var(--amber); }
+  .dot.err { background: var(--red); }
 
-  /* Toolbar */
-  .toolbar {
-    background: #0e1627;
-    border-bottom: 1px solid var(--border);
-    padding: 8px 18px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
+  /* Compact Icon Buttons */
+  .btn {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border-hi);
+    border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; transition: all .14s; white-space: nowrap;
   }
-  .tabs { display: flex; gap: 6px; }
-  .tab-btn {
-    background: transparent; color: var(--muted); border: 1px solid transparent;
-    padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600;
-  }
-  .tab-btn:hover { background: #18253b; color: var(--text); }
-  .tab-btn.active { background: #1a2d4a; color: var(--accent); border-color: #2c4e7c; }
-  .case-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .btn:hover { background: var(--surface-3); border-color: var(--accent); }
+  .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .btn.primary:hover { background: #0369a1; }
+  .btn.green { background: #15803d; border-color: #22c55e; color: #fff; }
+  .btn.green:hover { background: #166534; }
+  .btn.red { background: #991b1b; border-color: #ef4444; color: #fff; }
+  .btn.amber { background: #92400e; border-color: #f59e0b; color: #fff; }
+  .btn.icon-only { padding: 5px 8px; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
 
-  button.btn {
-    background: #1c2c46; color: var(--text); border: 1px solid #2e4568;
-    padding: 6px 12px; border-radius: 7px; cursor: pointer; font-size: 12px; font-weight: 600;
-    transition: all .15s;
+  /* Dropdown for Demo Cases */
+  .dropdown { position: relative; display: inline-block; }
+  .dropdown-menu {
+    display: none; position: absolute; right: 0; top: 34px; z-index: 200;
+    min-width: 170px; background: var(--surface); border: 1px solid var(--border-hi);
+    border-radius: 9px; padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.6);
   }
-  button.btn:hover { background: #263c5e; border-color: var(--accent); }
-  button.btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
-  button.btn.primary:hover { background: #0369a1; }
-  button.btn.green { background: #15803d; border-color: #22c55e; color: #fff; }
-  button.btn.red { background: #991b1b; border-color: #ef4444; color: #fff; }
-  button.btn.amber { background: #92400e; border-color: #f59e0b; color: #fff; }
+  .dropdown.open .dropdown-menu { display: block; }
+  .dd-item {
+    width: 100%; text-align: left; background: transparent; border: none; color: var(--text);
+    padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; display: block;
+  }
+  .dd-item:hover { background: var(--surface-3); color: var(--accent); }
 
-  /* Main layout */
-  main { flex: 1; padding: 14px 18px; display: none; }
-  main.active { display: block; }
-  .grid-3 { display: grid; grid-template-columns: 330px 1fr 390px; gap: 14px; align-items: start; }
-  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
-  @media (max-width: 1220px) { .grid-3 { grid-template-columns: 1fr; } .grid-2 { grid-template-columns: 1fr; } }
+  /* Fixed-Viewport Workspace Container */
+  .workspace { flex: 1; min-height: 0; display: none; overflow: hidden; }
+  .workspace.active { display: flex; }
 
-  .card {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 11px; padding: 14px; margin-bottom: 14px;
+  /* TAB 1: Fixed 3-Pane Studio Layout */
+  .pane-left {
+    width: 268px; flex-shrink: 0; height: 100%;
+    background: var(--surface); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
   }
-  .card-title {
-    font-size: 13px; font-weight: 700; color: #cbd5e1;
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #1d2a40;
+  .pane-left-head {
+    padding: 10px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0;
   }
+  .proj-name {
+    font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .pane-left-scroll { flex: 1; overflow-y: auto; padding: 8px; }
 
-  /* Steps list */
-  .step-item {
-    background: var(--panel-2); border: 1px solid var(--border);
-    border-radius: 8px; padding: 10px; margin-bottom: 8px; cursor: pointer;
-    transition: border-color .15s, background .15s;
+  /* Compact Scannable Step Item (2 lines max!) */
+  .step-pill {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer;
+    transition: all .14s; display: flex; flex-direction: column; gap: 4px;
   }
-  .step-item:hover { border-color: #3b82f6; }
-  .step-item.active { border-color: var(--accent); background: #192b46; box-shadow: 0 0 0 1px rgba(56,189,248,.35); }
-  .step-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
-  .badge {
-    font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700;
+  .step-pill:hover { border-color: #3b82f6; background: #1a2842; }
+  .step-pill.active {
+    border-color: var(--accent); background: #193052;
+    box-shadow: 0 0 0 1px rgba(56,189,248,.35);
+  }
+  .step-row1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .step-title { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step-row2 { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .tag {
+    font-size: 10px; padding: 1px 6px; border-radius: 999px; font-weight: 700; flex-shrink: 0;
     background: #1e3a5f; color: #7dd3fc;
   }
-  .badge.cold { background: #3b2a14; color: #fbbf24; }
-  .badge.power { background: #143627; color: #4ade80; }
-  .badge.ripple { background: #2c1e4a; color: #c084fc; }
-  .badge.mcu { background: #12364a; color: #38bdf8; }
-  .badge.pass { background: #14532d; color: #86efac; }
-  .badge.fail { background: #7f1d1d; color: #fca5a5; }
-  .step-desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .tag.cold { background: #3b2a14; color: #fbbf24; }
+  .tag.power { background: #143627; color: #4ade80; }
+  .tag.ripple { background: #2c1e4a; color: #c084fc; }
+  .tag.mcu { background: #12364a; color: #38bdf8; }
+  .tag.pass { background: #14532d; color: #86efac; }
+  .tag.fail { background: #7f1d1d; color: #fca5a5; }
 
-  /* PCB SVG viewport */
-  .pcb-wrap {
-    background: #071512; border: 1px solid var(--pcb-border);
-    border-radius: 10px; position: relative; overflow: hidden; height: 420px;
+  /* CENTER PANE: Fixed Full-Height PCB Canvas (NEVER SCROLLS AWAY!) */
+  .pane-center {
+    flex: 1; min-width: 0; height: 100%;
+    position: relative; background: #050d0c;
+    display: flex; flex-direction: column; overflow: hidden;
   }
-  .pcb-wrap svg { width: 100%; height: 100%; display: block; }
-  .probe-legend {
-    display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap;
+  .pcb-stage { flex: 1; min-height: 0; position: relative; cursor: grab; overflow: hidden; }
+  .pcb-stage svg { width: 100%; height: 100%; display: block; }
+
+  /* Floating Glass HUD Overlays on Canvas */
+  .hud-top {
+    position: absolute; top: 10px; left: 10px; right: 10px; z-index: 20;
+    display: flex; align-items: center; justify-content: space-between; pointer-events: none; gap: 8px;
   }
-  @keyframes pulseRing {
-    0% { r: 6; opacity: 1; }
-    100% { r: 22; opacity: 0; }
+  .hud-group {
+    pointer-events: auto; display: inline-flex; align-items: center; gap: 5px;
+    background: rgba(11, 18, 32, 0.84); backdrop-filter: blur(8px);
+    border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 9px; padding: 5px 8px;
   }
+  .hud-bottom {
+    position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 20;
+    background: rgba(11, 18, 32, 0.90); backdrop-filter: blur(10px);
+    border: 1px solid var(--border-hi); border-radius: 10px; padding: 8px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .probe-pill {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700;
+    padding: 3px 9px; border-radius: 999px;
+  }
+  .probe-pill.red { background: rgba(239,68,68,.16); color: #fca5a5; border: 1px solid rgba(239,68,68,.45); }
+  .probe-pill.blk { background: rgba(56,189,248,.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,.4); }
+  .hud-tip { font-size: 11px; color: var(--muted); max-width: 520px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  @keyframes pulseRing { 0% { r: 6; opacity: 1; } 100% { r: 22; opacity: 0; } }
   .pulse-red { animation: pulseRing 1.3s ease-out infinite; }
   .pulse-blk { animation: pulseRing 1.6s ease-out infinite; }
 
-  /* LCD DMM display */
-  .lcd {
-    background: #06140e; border: 2px solid #164e35; border-radius: 9px;
-    padding: 12px 14px; font-family: "Consolas", "Courier New", monospace;
-    margin-bottom: 10px;
+  /* RIGHT PANE: Fixed Compact Bench Instrument Dock */
+  .pane-right {
+    width: 316px; flex-shrink: 0; height: 100%;
+    background: var(--surface); border-left: 1px solid var(--border);
+    overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px;
   }
-  .lcd-top { display: flex; justify-content: space-between; font-size: 11px; color: #4ade80; opacity: .8; }
-  .lcd-val { font-size: 32px; font-weight: 800; color: #4ade80; text-shadow: 0 0 12px rgba(74,222,128,.45); margin: 4px 0; }
-  .lcd-val.danger { color: #f87171; text-shadow: 0 0 12px rgba(248,113,113,.55); }
+  .dock-card {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px;
+  }
+  .dock-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 8px;
+  }
 
-  /* Verdict box */
+  /* Crisp Digital LCD */
+  .lcd {
+    background: #04110b; border: 1.5px solid #155336; border-radius: 8px;
+    padding: 10px 12px; font-family: "Consolas", monospace; margin-bottom: 8px;
+  }
+  .lcd-top { display: flex; justify-content: space-between; font-size: 10px; color: #4ade80; opacity: .85; }
+  .lcd-val { font-size: 30px; font-weight: 800; color: #4ade80; text-shadow: 0 0 12px rgba(74,222,128,.4); margin: 3px 0; }
+  .lcd-val.danger { color: #f87171; text-shadow: 0 0 12px rgba(248,113,113,.55); }
+  .lcd-sub { font-size: 11px; color: #86efac; opacity: .85; line-height: 1.4; }
+
   .verdict {
-    border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.55; margin-top: 8px;
-    border: 1px solid var(--border); background: #141f33;
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.45; margin-top: 8px;
+    border: 1px solid var(--border); background: #111b2e;
   }
   .verdict.pass { border-color: #16a34a; background: rgba(21,128,61,.18); }
   .verdict.warning { border-color: #d97706; background: rgba(180,83,9,.2); }
   .verdict.critical { border-color: #dc2626; background: rgba(153,27,27,.28); }
-  .verdict h4 { font-size: 13px; margin-bottom: 4px; }
-  .verdict ul { padding-left: 18px; margin-top: 5px; }
+  .verdict h4 { font-size: 12px; margin-bottom: 3px; }
+  .verdict ul { padding-left: 16px; margin-top: 4px; font-size: 11px; color: #cbd5e1; }
 
-  /* Expected LED animation box */
-  .led-stage {
-    display: flex; align-items: center; gap: 16px;
-    background: #0a1220; border: 1px solid var(--border); border-radius: 9px; padding: 12px;
-    margin-bottom: 10px;
-  }
+  /* Collapsible MCU Widget */
   .virtual-led {
-    width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0;
-    background: #1f2937; border: 3px solid #374151;
-    transition: all .08s;
+    width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+    background: #1f2937; border: 2.5px solid #374151; transition: all .08s;
   }
-  .virtual-led.on.green { background: #22c55e; border-color: #86efac; box-shadow: 0 0 24px #22c55e, inset 0 0 10px #fff; }
-  .virtual-led.on.red { background: #ef4444; border-color: #fca5a5; box-shadow: 0 0 24px #ef4444, inset 0 0 10px #fff; }
-  .virtual-led.on.blue { background: #3b82f6; border-color: #93c5fd; box-shadow: 0 0 24px #3b82f6, inset 0 0 10px #fff; }
-  .virtual-led.on.yellow { background: #facc15; border-color: #fef08a; box-shadow: 0 0 24px #facc15, inset 0 0 10px #fff; }
+  .virtual-led.on.green { background: #22c55e; border-color: #86efac; box-shadow: 0 0 20px #22c55e, inset 0 0 8px #fff; }
+  .virtual-led.on.red { background: #ef4444; border-color: #fca5a5; box-shadow: 0 0 20px #ef4444, inset 0 0 8px #fff; }
+  .virtual-led.on.blue { background: #3b82f6; border-color: #93c5fd; box-shadow: 0 0 20px #3b82f6, inset 0 0 8px #fff; }
+  .virtual-led.on.yellow { background: #facc15; border-color: #fef08a; box-shadow: 0 0 20px #facc15, inset 0 0 8px #fff; }
 
-  .code-line {
-    font-family: Consolas, monospace; font-size: 11px; color: #93c5fd;
+  .code-mini {
+    font-family: Consolas, monospace; font-size: 10px; color: #93c5fd;
     background: #080f1d; border: 1px solid #1e2d45; border-radius: 6px;
-    padding: 6px 8px; word-break: break-all; margin-top: 6px;
+    padding: 5px 7px; word-break: break-all; margin-top: 6px;
   }
 
-  /* Tables & inputs */
+  /* FLOATING AI COPILOT LAUNCHER & WINDOW */
+  .ai-fab {
+    position: fixed; right: 20px; bottom: 20px; z-index: 900;
+    background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff;
+    border: 1px solid #60a5fa; border-radius: 999px;
+    padding: 10px 16px; font-size: 13px; font-weight: 700; cursor: pointer;
+    box-shadow: 0 10px 30px rgba(2, 132, 199, 0.5);
+    display: inline-flex; align-items: center; gap: 8px; transition: transform .15s;
+  }
+  .ai-fab:hover { transform: translateY(-2px); }
+
+  .ai-float {
+    position: fixed; right: 20px; bottom: 72px; z-index: 950;
+    width: 470px; height: 590px; max-width: calc(100vw - 32px); max-height: calc(100vh - 96px);
+    background: rgba(13, 21, 36, 0.96); backdrop-filter: blur(14px);
+    border: 1px solid #355a8a; border-radius: 14px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
+    display: none; flex-direction: column; overflow: hidden; resize: both;
+  }
+  .ai-float.open { display: flex; }
+  .ai-float.expanded { width: 680px; height: calc(100vh - 96px); }
+  .ai-float-head {
+    padding: 10px 14px; background: linear-gradient(90deg, #11223d, #152b4d);
+    border-bottom: 1px solid var(--border-hi);
+    display: flex; align-items: center; justify-content: space-between; cursor: move; user-select: none;
+  }
+  .ai-float-quick {
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    display: flex; gap: 6px; flex-wrap: wrap;
+  }
+  .q-chip {
+    background: #152540; color: #93c5fd; border: 1px solid #2b4a78;
+    border-radius: 999px; padding: 4px 10px; font-size: 11px; cursor: pointer;
+  }
+  .q-chip:hover { background: #1e3860; border-color: var(--accent); color: #fff; }
+  .ai-float-body {
+    flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .ai-float-foot {
+    padding: 10px 12px; border-top: 1px solid var(--border); display: flex; gap: 8px; background: #0b1322;
+  }
+  .msg {
+    padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.65;
+    word-break: break-word;
+  }
+  .msg.user { background: #1a3a63; border: 1px solid #2f64a3; align-self: flex-end; max-width: 85%; }
+  .msg.ai { background: #111c30; border: 1px solid #243654; align-self: flex-start; width: 100%; }
+  .msg.ai h4 { color: #7dd3fc; font-size: 13px; margin: 6px 0 4px; }
+  .msg.ai ul { padding-left: 18px; margin: 4px 0; }
+  .msg.ai li { margin-bottom: 3px; }
+  .msg.ai strong { color: #f8fafc; }
+  .inline-pin {
+    display: inline-block; background: rgba(239,68,68,.2); color: #fca5a5;
+    border: 1px solid rgba(239,68,68,.6); border-radius: 5px;
+    padding: 0 5px; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700;
+    cursor: pointer; margin: 0 1px; transition: all .12s;
+  }
+  .inline-pin:hover { background: #dc2626; color: #fff; }
+  .pin-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 7px; border-top: 1px dashed #253856; }
+  .pin-chip {
+    background: rgba(239,68,68,.16); color: #fca5a5; border: 1px solid #ef4444;
+    border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .pin-chip:hover { background: #dc2626; color: #fff; }
+
+  /* TAB 2 & TAB 3 Full Scrollable Pages */
+  .page-scroll { flex: 1; overflow-y: auto; padding: 16px 20px; width: 100%; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .vendor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .vendor-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .vendor-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(56,189,248,.4); }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #1e2b42; }
   th { color: var(--muted); font-weight: 600; }
   input, select {
-    background: #0b1322; color: var(--text); border: 1px solid var(--border);
-    border-radius: 7px; padding: 7px 10px; font-size: 12px;
+    background: #09101e; color: var(--text); border: 1px solid var(--border-hi);
+    border-radius: 7px; padding: 7px 10px; font-size: 12px; outline: none;
   }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .vendor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-  .vendor-card {
-    background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 12px;
-  }
-  .vendor-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(56,189,248,.4); }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 
-  /* Built-in File Explorer Modal */
+  /* File Explorer Modal */
   .modal-mask {
     position: fixed; inset: 0; background: rgba(3, 7, 18, 0.78);
     display: none; align-items: center; justify-content: center; z-index: 9999;
   }
   .modal-mask.open { display: flex; }
   .modal-box {
-    width: min(760px, 92vw); max-height: 82vh; background: var(--panel);
-    border: 1px solid #334e75; border-radius: 12px; display: flex; flex-direction: column;
+    width: min(740px, 92vw); max-height: 80vh; background: var(--surface);
+    border: 1px solid var(--border-hi); border-radius: 12px; display: flex; flex-direction: column;
     box-shadow: 0 20px 50px rgba(0,0,0,.65);
   }
-  .modal-head {
-    padding: 12px 16px; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between;
-  }
+  .modal-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
   .modal-body { padding: 12px 16px; overflow-y: auto; flex: 1; }
   .fs-item {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 8px 10px; border-radius: 7px; border: 1px solid transparent; cursor: pointer;
-    font-size: 13px; margin-bottom: 4px; background: #141e31;
+    font-size: 13px; margin-bottom: 4px; background: var(--surface-2);
   }
-  .fs-item:hover { border-color: var(--accent); background: #1b2a44; }
+  .fs-item:hover { border-color: var(--accent); background: var(--surface-3); }
   .fs-item.eprj { border-color: #16a34a; background: rgba(21,128,61,.18); }
-
-  /* AI Hardware Copilot Chat Panel */
-  .chat-box {
-    background: #080f1d; border: 1px solid var(--border); border-radius: 9px;
-    padding: 10px; height: 240px; overflow-y: auto; margin-bottom: 8px;
-    display: flex; flex-direction: column; gap: 8px;
-  }
-  .chat-msg {
-    padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.55;
-    white-space: pre-wrap; word-break: break-word;
-  }
-  .chat-msg.user {
-    background: #173459; border: 1px solid #2b5a91; align-self: flex-end; max-width: 88%;
-  }
-  .chat-msg.ai {
-    background: #121c30; border: 1px solid #253652; align-self: flex-start; width: 100%;
-  }
-  .pin-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-  .pin-chip {
-    background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid #ef4444;
-    border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
-  }
-  .pin-chip:hover { background: #dc2626; color: #fff; }
-  .quick-chip {
-    background: #152238; color: #93c5fd; border: 1px solid #29456b;
-    border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer;
-  }
-  .quick-chip:hover { background: #1f3557; border-color: var(--accent); }
-  .ai-blocks {
-    background: #0d1a2e; border: 1px solid #244066; border-radius: 8px;
-    padding: 8px 10px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; display: none;
-  }
 </style>
 </head>
 <body>
 
-<header>
-  <div class="brand">
-    <div class="brand-logo">PP</div>
-    <div>
-      <h1>ProbePilot 智测领航 <span style="font-size:11px;color:#38bdf8;font-weight:500;">v0.1.0</span></h1>
-      <small>嘉立创EDA AI 硬件调试与实物联调独立桌面副驾</small>
+<!-- TOP SLIM APP BAR (48px fixed) -->
+<header class="topbar">
+  <div class="top-left">
+    <div class="logo-box">PP</div>
+    <span class="brand-title">ProbePilot 智测领航</span>
+    <span class="brand-ver">v0.2</span>
+    <div class="nav-pills" style="margin-left:8px;">
+      <button class="nav-btn active" onclick="switchTab('debug', this)">🧭 调试台</button>
+      <button class="nav-btn" onclick="switchTab('bom', this)">🧩 方案与平替</button>
+      <button class="nav-btn" onclick="switchTab('ai', this)">🤖 AI 模型</button>
     </div>
   </div>
-  <div class="status-bar">
-    <span class="pill" style="cursor:pointer;" onclick="switchTab('ai', document.querySelectorAll('.tab-btn')[2])" title="点击配置 DeepSeek 或其他大模型 Key">
-      <span id="dot-ai" class="dot"></span><span id="txt-ai">AI: 本地离线</span>
+
+  <div class="top-center">
+    <button id="btn-sync-eda-open" class="btn green" style="display:none;" onclick="loadActiveEdaProject()" title="直接读取当前嘉立创EDA打开的在线/离线工程">⚡ 同步EDA</button>
+    <button class="btn primary" onclick="pickLocalProject()" title="打开本地 .eprj3 / .epro / .epro2 工程">📁 打开工程</button>
+    <div class="dropdown" id="dd-cases">
+      <button class="btn" onclick="toggleDropdown('dd-cases')" title="加载内置3个参赛验证工程">📦 演示案例 ▾</button>
+      <div class="dropdown-menu">
+        <button class="dd-item" onclick="loadBuiltinCase('case01_stm32_blink');closeDropdowns()">🔵 STM32 点灯与供电板</button>
+        <button class="dd-item" onclick="loadBuiltinCase('case02_esp32_blink');closeDropdowns()">🟣 ESP32 串口联调板</button>
+        <button class="dd-item" onclick="loadBuiltinCase('case03_ldo_power');closeDropdowns()">🟢 无MCU的 LDO 电源板</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="top-right hw-icons">
+    <span class="hw-chip" onclick="switchTab('ai', document.querySelectorAll('.nav-btn')[2])" title="点击配置 DeepSeek 或其他模型 Key">
+      <span id="dot-ai" class="dot"></span><span id="txt-ai">AI</span>
     </span>
-    <span class="pill"><span id="dot-eda" class="dot"></span><span id="txt-eda">EDA CLI 检测中</span></span>
-    <span class="pill"><span id="dot-dmm" class="dot"></span><span id="txt-dmm">UT61E+ 检测中</span></span>
-    <span class="pill"><span id="dot-scope" class="dot"></span><span id="txt-scope">示波器 SCPI</span></span>
-    <span class="pill"><span id="dot-mcu" class="dot"></span><span id="txt-mcu">SWD / 串口</span></span>
-    <button class="btn" onclick="refreshStatus()">刷新硬件状态</button>
+    <span class="hw-chip" onclick="refreshStatus()" title="嘉立创EDA CLI 连接状态（点击刷新）">
+      <span id="dot-eda" class="dot"></span><span id="txt-eda">EDA</span>
+    </span>
+    <span class="hw-chip" onclick="refreshStatus()" title="UT61E+ 万用表连接状态">
+      <span id="dot-dmm" class="dot"></span><span id="txt-dmm">万用表</span>
+    </span>
+    <span class="hw-chip" onclick="refreshStatus()" title="Tektronix / SCPI 示波器">
+      <span id="dot-scope" class="dot"></span><span id="txt-scope">示波器</span>
+    </span>
   </div>
 </header>
 
-<div class="toolbar">
-  <div class="tabs">
-    <button class="tab-btn active" onclick="switchTab('debug', this)">🧭 引导调试 & 仪表/MCU 联动</button>
-    <button class="tab-btn" onclick="switchTab('bom', this)">🧩 方案验证 & BOM 硬约束平替</button>
-    <button class="tab-btn" onclick="switchTab('ai', this)">🤖 多模型 AI 引擎（10+ 厂商）</button>
-  </div>
-  <div class="case-bar">
-    <button id="btn-sync-eda-open" class="btn green" style="display:none;" onclick="loadActiveEdaProject()">⚡ 同步当前EDA工程</button>
-    <span style="font-size:12px;color:var(--muted);">内置案例：</span>
-    <button class="btn" onclick="loadBuiltinCase('case01_stm32_blink')">STM32 点灯板</button>
-    <button class="btn" onclick="loadBuiltinCase('case02_esp32_blink')">ESP32 点灯板</button>
-    <button class="btn" onclick="loadBuiltinCase('case03_ldo_power')">LDO 电源板</button>
-    <button class="btn primary" onclick="pickLocalProject()">📁 打开 .eprj3 / .epro</button>
-    <input id="manual-eprj3-path" style="width:200px;" placeholder="或粘贴 .eprj3/.epro 路径回车" onkeydown="if(event.key==='Enter') loadManualPath()" />
-    <button class="btn" onclick="loadManualPath()">加载</button>
+<!-- TAB 1: FIXED 3-PANE STUDIO WORKSPACE -->
+<div id="tab-debug" class="workspace active">
+  <!-- LEFT: Independent-Scroll Compact Step Rail -->
+  <aside class="pane-left">
+    <div class="pane-left-head">
+      <div class="proj-name">
+        <span id="proj-title" title="当前加载工程">未加载工程</span>
+        <span id="proj-type" class="tag">待加载</span>
+      </div>
+      <div class="row">
+        <button class="btn primary" id="btn-ai-plan" style="flex:1;justify-content:center;" onclick="runAiDeepPlan()" title="调用 DeepSeek 深度分析整板电路并生成专业测试步骤">✨ AI 深度规划</button>
+        <button class="btn icon-only" onclick="toggleAiFloat(true)" title="打开 AI 硬件副驾对话窗">💬</button>
+      </div>
+    </div>
+    <div class="pane-left-scroll">
+      <div id="ai-blocks-box" class="verdict" style="display:none;margin-top:0;margin-bottom:8px;"></div>
+      <div id="steps-list">
+        <div style="font-size:12px;color:var(--muted);padding:12px 6px;line-height:1.6;">
+          点击顶部 <strong>「⚡ 同步EDA」</strong> 或 <strong>「📁 打开工程」</strong> 加载电路板，测试步骤将自动生成在这里。
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- CENTER: FIXED FULL-HEIGHT PCB CANVAS (NEVER SCROLLS!) -->
+  <section class="pane-center">
+    <div class="hud-top">
+      <div class="hud-group">
+        <button class="btn icon-only" onclick="captureRealEdaImage(false)" title="同步原版嘉立创EDA 1:1 渲染实图">🖼 实图</button>
+        <button class="btn icon-only" onclick="togglePcbRenderMode()" title="在原版实图与矢量走线图之间切换">📐 矢量</button>
+        <button class="btn icon-only" onclick="resetPcbZoom()" title="重置画布缩放与居中">↺</button>
+      </div>
+      <div class="hud-group">
+        <label style="font-size:11px;color:#86efac;cursor:pointer;display:inline-flex;align-items:center;gap:4px;" title="点击左侧步骤时自动在原版嘉立创EDA放大并高亮焊盘">
+          <input type="checkbox" id="chk-auto-eda" checked /> 自动联动EDA
+        </label>
+        <button class="btn primary icon-only" onclick="highlightInEda(true)" title="立即在原版嘉立创EDA放大并红/青圈锁定当前焊盘">📌 定位原版EDA</button>
+      </div>
+    </div>
+
+    <div class="pcb-stage" id="pcb-wrap">
+      <svg id="pcb-svg" viewBox="0 0 900 600"></svg>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="row">
+        <span class="probe-pill red">🔴 <span id="lbl-red">未选测点</span></span>
+        <span class="probe-pill blk">⚫ <span id="lbl-black">GND</span></span>
+        <span id="lbl-hl-wrap" style="display:none;" class="tag fail">⚠️ <span id="lbl-hl"></span></span>
+      </div>
+      <div class="hud-tip" id="guide-brief" title="">点击左侧步骤，原版嘉立创EDA将自动放大并用红/青双圈锁定对应焊盘</div>
+      <span style="font-size:11px;color:#7dd3fc;" id="lbl-eda-sync">就绪</span>
+    </div>
+  </section>
+
+  <!-- RIGHT: Compact Bench Instrument & MCU Dock -->
+  <aside class="pane-right">
+    <!-- Instrument Card -->
+    <div class="dock-card">
+      <div class="dock-head">
+        <span>📟 实时仪表（UT61E+ / 示波器）</span>
+        <label style="font-size:11px;color:#86efac;cursor:pointer;">
+          <input type="checkbox" id="chk-auto-poll" checked onchange="toggleAutoPoll()" /> 实时
+        </label>
+      </div>
+      <div class="lcd">
+        <div class="lcd-top">
+          <span id="lcd-inst">UNI-T UT61E+</span>
+          <span id="lcd-mode">IDLE</span>
+        </div>
+        <div id="lcd-val" class="lcd-val">---.---</div>
+        <div id="lcd-sub" class="lcd-sub">等待仪表实时数据...</div>
+      </div>
+      <div class="row" style="margin-bottom:6px;">
+        <button class="btn primary" style="flex:1;justify-content:center;" onclick="measureLiveDmm(true)">⚡ 锁定判定</button>
+        <button class="btn icon-only" onclick="askAiAboutLive()" title="把当前实测数值发给 AI 诊断">🤖 问AI</button>
+      </div>
+      <div class="row" title="无实体板卡/故障时的一键演示回放">
+        <span style="font-size:10px;color:var(--muted);">模拟：</span>
+        <button class="btn green icon-only" onclick="simulateScenario('normal')" title="正常回放">✅</button>
+        <button class="btn red icon-only" onclick="simulateScenario('reverse')" title="表笔防接反告警测试">⚠️反接</button>
+        <button class="btn amber icon-only" onclick="simulateScenario('short')" title="冷测对地短路告警测试">🔥短路</button>
+        <button class="btn icon-only" onclick="simulateScenario('ripple')" title="示波器纹波超标测试">〰纹波</button>
+      </div>
+      <div id="hil-verdict-box"></div>
+    </div>
+
+    <!-- Step Safety Tip & Details (concise) -->
+    <div class="dock-card" id="step-detail-card">
+      <div class="dock-head">
+        <span id="detail-step-id">🧭 当前步骤说明</span>
+        <span id="detail-expected" class="tag">-</span>
+      </div>
+      <div id="detail-instruction" style="font-size:12px;color:#cbd5e1;line-height:1.55;">
+        请先同步或加载电路板工程。
+      </div>
+      <div id="detail-safety" style="font-size:11px;color:#fbbf24;margin-top:6px;"></div>
+    </div>
+
+    <!-- Smart MCU Card (auto-collapses to 1 compact line on MCU-less boards!) -->
+    <div class="dock-card" id="mcu-card">
+      <div class="dock-head" style="margin-bottom:0;">
+        <span>💡 烧录口控灯 & 动画比对</span>
+        <span id="mcu-transport" class="tag">待识别</span>
+      </div>
+      <div id="mcu-nomcu-bar" style="display:none;font-size:11px;color:var(--muted);margin-top:6px;line-height:1.45;"></div>
+      <div id="mcu-active-body" style="display:none;margin-top:8px;">
+        <div class="row" style="background:#091120;border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:8px;">
+          <div id="virtual-led" class="virtual-led"></div>
+          <div style="flex:1;min-width:0;">
+            <div id="led-status-title" style="font-size:12px;font-weight:700;">-</div>
+            <div id="led-status-sub" style="font-size:11px;color:var(--muted);margin-top:2px;">-</div>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:6px;">
+          <button class="btn primary" onclick="triggerMcuBlink('blink')">▶ 1Hz 闪烁</button>
+          <button class="btn" onclick="triggerMcuBlink('off')">⏹ 停止</button>
+        </div>
+        <div class="row">
+          <button class="btn green icon-only" onclick="confirmVisualMatch()" title="实物与预期动画一致">✅ 一致</button>
+          <button class="btn red icon-only" onclick="reportVisualMismatch('led_always_off')" title="实物常灭，触发 AI 排查">❌ 常灭</button>
+          <button class="btn amber icon-only" onclick="reportVisualMismatch('led_always_on')" title="实物常亮，触发 AI 排查">❌ 常亮</button>
+        </div>
+        <div id="mcu-wire-cmd" class="code-mini">-</div>
+      </div>
+    </div>
+
+    <!-- Diagnosis Quick Result Card -->
+    <div class="dock-card" id="diag-card" style="display:none;">
+      <div class="dock-head">
+        <span>🧠 异常排查结论</span>
+        <span id="diag-engine" class="tag">AI</span>
+      </div>
+      <div id="diag-content"></div>
+    </div>
+  </aside>
+</div>
+
+<!-- TAB 2: BOM VERIFY & HARD-CONSTRAINT SUBSTITUTES -->
+<div id="tab-bom" class="workspace">
+  <div class="page-scroll">
+    <div class="grid-2">
+      <div>
+        <div class="dock-card" style="margin-bottom:14px;">
+          <div class="dock-head">
+            <span>🔍 自动电路方案余量校验（耐压降额 / LED 限流 / LDO 压差）</span>
+            <span id="bom-summary-badge" class="tag">待加载</span>
+          </div>
+          <div id="bom-checks-list"></div>
+        </div>
+        <div class="dock-card">
+          <div class="dock-head"><span>📋 工程 BOM（点击右侧按钮一键找缺货平替）</span></div>
+          <div style="max-height:420px;overflow:auto;">
+            <table>
+              <thead><tr><th>位号</th><th>型号 / 参数</th><th>封装</th><th>立创料号</th><th>操作</th></tr></thead>
+              <tbody id="bom-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="dock-card">
+          <div class="dock-head"><span>🔄 硬约束缺货平替检索（Pin-to-Pin / 耐压 / 电流 / 现货）</span></div>
+          <div class="row" style="margin-bottom:10px;">
+            <input id="sub-query" style="flex:1;" placeholder="输入缺货料号，如 ME6211C33M5G-N / AMS1117-3.3 / STM32F103C8T6" value="ME6211C33M5G-N" />
+            <label style="font-size:12px;color:var(--muted);"><input type="checkbox" id="sub-pin-compat" checked /> Pin-to-Pin</label>
+            <button class="btn primary" onclick="searchSubstitutes()">检索</button>
+          </div>
+          <div class="row" style="margin-bottom:10px;">
+            <button class="btn" onclick="quickSub('ME6211C33M5G-N')">ME6211C33</button>
+            <button class="btn" onclick="quickSub('AMS1117-3.3')">AMS1117-3.3</button>
+            <button class="btn" onclick="quickSub('STM32F103C8T6')">STM32F103</button>
+            <button class="btn" onclick="quickSub('CH340C')">CH340C</button>
+          </div>
+          <div id="sub-results"></div>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
-<!-- TAB 1: Main Guided Debug Workbench -->
-<main id="tab-debug" class="active">
-  <div class="grid-3">
-    <!-- Left: Step-by-step Test Plan -->
-    <div>
-      <div class="card">
-        <div class="card-title">
-          <span id="proj-title">未加载工程</span>
-          <span id="proj-type" class="badge">待加载</span>
-        </div>
-        <div id="proj-summary" style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:8px;">
-          点击顶部「同步当前EDA工程」或「打开 .eprj3 / .epro」即可开始智能调试。
-        </div>
-        <div class="row" style="margin-bottom:10px;">
-          <button class="btn primary" id="btn-ai-plan" style="width:100%;" onclick="runAiDeepPlan()">✨ 用 DeepSeek/大模型 深度分析并生成专业测试计划</button>
-        </div>
-        <div id="ai-blocks-box" class="ai-blocks"></div>
-        <div id="steps-list"></div>
-      </div>
-    </div>
-
-    <!-- Center: Interactive High-Precision PCB Coordinate Guidance View -->
-    <div>
-      <div class="card">
-        <div class="card-title">
-          <span>🎯 高精度 PCB 坐标引导视图（滚轮缩放 / 拖拽平移）</span>
-          <div class="row">
-            <label style="font-size:11px;color:#86efac;cursor:pointer;">
-              <input type="checkbox" id="chk-auto-eda" checked /> 点击步骤自动高亮原版EDA
-            </label>
-            <button class="btn" onclick="captureRealEdaImage()">🖼 同步原版EDA实图</button>
-            <button class="btn" onclick="togglePcbRenderMode()" id="btn-pcb-mode">切换矢量/实图</button>
-            <button class="btn" onclick="resetPcbZoom()">↺ 重置</button>
-            <button class="btn primary" onclick="highlightInEda(true)">📌 定位原版EDA画布</button>
-          </div>
-        </div>
-        <div class="pcb-wrap" id="pcb-wrap" style="cursor:grab;">
-          <svg id="pcb-svg" viewBox="0 0 800 500"></svg>
-        </div>
-        <div class="probe-legend">
-          <span>🔴 红表笔测点：<strong id="lbl-red">-</strong></span>
-          <span>⚫ 黑表笔参考地：<strong id="lbl-black">-</strong></span>
-          <span>⚠️ 异常高亮：<strong id="lbl-hl" style="color:#fca5a5;">无</strong></span>
-          <span style="margin-left:auto;color:#7dd3fc;" id="lbl-eda-sync">EDA 联动就绪</span>
-        </div>
-        <div id="step-guide-box" class="verdict" style="margin-top:10px;">
-          <h4 id="guide-title">请选择左侧调试步骤</h4>
-          <div id="guide-text" style="color:var(--muted);">点击左侧任一步骤，画布将自动标出红/黑表笔精确位置与安全提示。</div>
-        </div>
-      </div>
-
-      <!-- AI Diagnosis Panel -->
-      <div class="card" id="diag-card" style="display:none;">
-        <div class="card-title">
-          <span>🧠 AI 实测/视觉异常逐点排障方案</span>
-          <span id="diag-engine" class="badge">deterministic</span>
-        </div>
-        <div id="diag-content"></div>
-      </div>
-    </div>
-
-    <!-- Right: Live Instrument & MCU Control / Expected Animation Comparison -->
-    <div>
-      <!-- Instrument Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>📟 仪表实时采集与智能比对（UT61E+ / 示波器）</span>
-          <label style="font-size:11px;color:#86efac;cursor:pointer;">
-            <input type="checkbox" id="chk-auto-poll" checked onchange="toggleAutoPoll()" /> 实时刷新 (2.5Hz)
-          </label>
-        </div>
-        <div class="lcd">
-          <div class="lcd-top">
-            <span id="lcd-inst">UNI-T UT61E+ / SCPI</span>
-            <span id="lcd-mode">IDLE</span>
-          </div>
-          <div id="lcd-val" class="lcd-val">---.---</div>
-          <div id="lcd-sub" style="font-size:11px;color:#86efac;opacity:.85;">正在等待万用表实时数据...</div>
-        </div>
-        <div class="row" style="margin-bottom:8px;">
-          <button class="btn primary" onclick="measureLiveDmm(true)">⚡ 锁定当前读数判定</button>
-          <button class="btn green" onclick="simulateScenario('normal')">✅ 正常回放</button>
-          <button class="btn red" onclick="simulateScenario('reverse')">⚠️ 防接反测试</button>
-          <button class="btn amber" onclick="simulateScenario('short')">🔥 短路测试</button>
-          <button class="btn" onclick="simulateScenario('ripple')">〰 纹波超标</button>
-        </div>
-        <div id="hil-verdict-box"></div>
-      </div>
-
-      <!-- MCU Control & Expected Animation Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>💡 烧录口控灯 & 预期动画实物比对</span>
-          <span id="mcu-transport" class="badge">待启动</span>
-        </div>
-        <div class="led-stage">
-          <div id="virtual-led" class="virtual-led"></div>
-          <div style="flex:1;">
-            <div id="led-status-title" style="font-size:13px;font-weight:700;">预期状态动画（未启动）</div>
-            <div id="led-status-sub" style="font-size:12px;color:var(--muted);margin-top:3px;">
-              加载 STM32 / ESP32 工程后自动识别 LED 引脚，可下发同频闪烁并与实物对比。
-            </div>
-          </div>
-        </div>
-        <div class="row" style="margin-bottom:8px;">
-          <button class="btn primary" onclick="triggerMcuBlink('blink')">▶ 启动 1Hz 同频闪烁</button>
-          <button class="btn" onclick="triggerMcuBlink('off')">⏹ 停止</button>
-        </div>
-        <div class="row" style="margin-bottom:6px;">
-          <span style="font-size:12px;color:var(--muted);">观察实物板卡表现：</span>
-          <button class="btn green" onclick="confirmVisualMatch()">实物一致 ✅</button>
-          <button class="btn red" onclick="reportVisualMismatch('led_always_off')">常灭 ❌</button>
-          <button class="btn amber" onclick="reportVisualMismatch('led_always_on')">常亮 ❌</button>
-        </div>
-        <div id="mcu-wire-cmd" class="code-line">等待下发 SWD / UART 控灯指令...</div>
-      </div>
-
-      <!-- AI Hardware Copilot Chat Card -->
-      <div class="card">
-        <div class="card-title">
-          <span>💬 AI 硬件副驾（自动带实时网表 & 万用表数）</span>
-          <div class="row">
-            <span id="copilot-engine-badge" class="badge">离线规则</span>
-            <button class="btn" style="padding:3px 8px;" onclick="clearCopilotChat()">清空</button>
-          </div>
-        </div>
-        <div class="row" style="margin-bottom:8px;">
-          <span class="quick-chip" onclick="sendQuickPrompt('请结合真实器件和网表，帮我拆解这块板子的电路原理架构、主要功能分区和上电调试重点。')">🧠 解读整板架构</span>
-          <span class="quick-chip" onclick="sendQuickPrompt('结合当前测试步骤和万用表实时读数，判断目前供电状态是否正常？下一步该测哪个引脚？')">📊 析当前实测</span>
-          <span class="quick-chip" onclick="sendQuickPrompt('如果当前测试点电压偏低或无输出，请按真实网表给出 3 步具体万用表排查顺序（写明位号.脚号）。')">🔧 异常排查</span>
-          <span class="quick-chip" onclick="sendQuickPrompt('当前板卡有哪些关键有源芯片或易缺货料？分别有什么注意事项？')">🔄 核心芯片分析</span>
-        </div>
-        <div id="chat-box" class="chat-box">
-          <div class="chat-msg ai">👋 你好！我是 ProbePilot 硬件调试副驾。
-加载板卡后直接问我任何电路问题（回答里提到的 `位号.脚号` 会自动变成红色定位按钮，点一下原版嘉立创EDA立刻放大红圈锁死该焊盘！）。
-💡 点击顶部「🤖 多模型 AI 引擎」填入 DeepSeek Key 即可开启深度电路推理。</div>
-        </div>
+<!-- TAB 3: MULTI-VENDOR AI ENGINE CONFIG -->
+<div id="tab-ai" class="workspace">
+  <div class="page-scroll">
+    <div class="dock-card" style="margin-bottom:14px;">
+      <div class="dock-head" style="margin-bottom:6px;">
+        <span>🤖 统一多模型 AI 适配层（支持 10+ 全球主流厂商 · 密钥仅存本机 llm_keys.json）</span>
         <div class="row">
-          <input id="chat-input" style="flex:1;" placeholder="问我关于这块板的任何问题（如：U8 怎么测？C12 偏低查哪？）" onkeydown="if(event.key==='Enter') sendCopilotMessage()" />
-          <button class="btn primary" id="btn-chat-send" onclick="sendCopilotMessage()">发送</button>
+          <span style="font-size:12px;color:var(--muted);">当前默认引擎：</span>
+          <select id="active-vendor-select"></select>
         </div>
+      </div>
+      <div style="font-size:12px;color:var(--muted);">
+        填入 <strong>DeepSeek</strong>（推荐默认 <code>deepseek-flash</code> 或 <code>deepseek-v4-pro</code>）或其他厂商 Key 并点「⭐ 保存并设为默认」，即可在右下角浮动 <strong>💬 AI 副驾</strong> 中结合真实网表与万用表数据实时对话。
       </div>
     </div>
-  </div>
-</main>
-
-<!-- TAB 2: BOM & Design Verification + Hard-Constraint Substitutes -->
-<main id="tab-bom">
-  <div class="grid-2">
-    <div>
-      <div class="card">
-        <div class="card-title">
-          <span>🔍 自动电路方案余量校验（电容降额 / LED 限流 / LDO 压差）</span>
-          <span id="bom-summary-badge" class="badge">待加载</span>
-        </div>
-        <div id="bom-checks-list"></div>
-      </div>
-      <div class="card">
-        <div class="card-title"><span>📋 当前工程 BOM 列表（点击任意料号一键找缺货平替）</span></div>
-        <div style="max-height:360px;overflow:auto;">
-          <table>
-            <thead><tr><th>位号</th><th>型号 / 参数</th><th>封装</th><th>立创料号</th><th>操作</th></tr></thead>
-            <tbody id="bom-table-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <div>
-      <div class="card">
-        <div class="card-title"><span>🔄 硬约束缺货平替搜索（Pin-to-Pin / 耐压 / 电流 / 现货）</span></div>
-        <div class="row" style="margin-bottom:10px;">
-          <input id="sub-query" style="flex:1;" placeholder="输入缺货料号，如 ME6211C33M5G-N / AMS1117-3.3 / STM32F103C8T6 / CH340C" value="ME6211C33M5G-N" />
-          <label style="font-size:12px;color:var(--muted);">
-            <input type="checkbox" id="sub-pin-compat" checked /> 强制 Pin-to-Pin
-          </label>
-          <button class="btn primary" onclick="searchSubstitutes()">硬约束检索平替</button>
-        </div>
-        <div class="row" style="margin-bottom:10px;">
-          <span style="font-size:11px;color:var(--muted);">快捷演示：</span>
-          <button class="btn" onclick="quickSub('ME6211C33M5G-N')">ME6211C33 (LDO)</button>
-          <button class="btn" onclick="quickSub('AMS1117-3.3')">AMS1117-3.3</button>
-          <button class="btn" onclick="quickSub('STM32F103C8T6')">STM32F103C8T6</button>
-          <button class="btn" onclick="quickSub('CH340C')">CH340C</button>
-        </div>
-        <div id="sub-results"></div>
-      </div>
-    </div>
-  </div>
-</main>
-
-<!-- TAB 3: Multi-Vendor AI Engine (10+ Global Vendors) -->
-<main id="tab-ai">
-  <div class="card">
-    <div class="card-title">
-      <span>🤖 统一多模型 AI 适配层（计划接入并横评 10+ 家全球厂商）</span>
-      <div class="row">
-        <span style="font-size:12px;color:var(--muted);">当前排障引擎：</span>
-        <select id="active-vendor-select">
-          <option value="offline">离线确定性硬件故障树（零费用，瞬时响应）</option>
-        </select>
-      </div>
-    </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-      所有大模型共享同一套紧凑 JSON 与硬件网表协议。直接在此填入 <strong>DeepSeek</strong>（或任意厂商）API Key 并点「💾 保存」与「⭐ 设为默认」即可立即启用 AI 硬件副驾对话与深度测试规划；
-      所有密钥仅保存在本机 <code>llm_keys.json</code>（已加入 <code>.gitignore</code>，<strong>绝不会上传到 GitHub</strong>）。
-    </p>
     <div id="vendor-grid" class="vendor-grid"></div>
   </div>
-</main>
+</div>
 
-<!-- Built-in File Browser Modal -->
+<!-- FLOATING AI HARDWARE COPILOT BUTTON + DRAGGABLE FLOATING PANEL -->
+<button class="ai-fab" id="ai-fab-btn" onclick="toggleAiFloat()">
+  💬 <span>AI 硬件副驾</span> <span id="fab-engine-tag" class="tag" style="background:rgba(255,255,255,.18);color:#fff;">离线</span>
+</button>
+
+<div class="ai-float" id="ai-float">
+  <div class="ai-float-head" id="ai-float-drag">
+    <div class="row">
+      <strong style="font-size:13px;">💬 AI 硬件副驾</strong>
+      <span id="copilot-engine-badge" class="tag">离线规则</span>
+    </div>
+    <div class="row">
+      <button class="btn icon-only" onclick="clearCopilotChat()" title="清空对话">🗑</button>
+      <button class="btn icon-only" onclick="toggleAiExpand()" title="放大 / 还原窗口">⤢</button>
+      <button class="btn icon-only" onclick="toggleAiFloat(false)" title="收起悬浮窗">✕</button>
+    </div>
+  </div>
+  <div class="ai-float-quick">
+    <span class="q-chip" onclick="sendQuickPrompt('请结合真实器件和网表，用精炼要点拆解这块板子的电路原理架构和上电调试重点。')">🧠 解读整板</span>
+    <span class="q-chip" onclick="sendQuickPrompt('结合当前测试步骤和万用表实时读数，判断是否正常？下一步该测哪个具体引脚（写明 位号.脚号）？')">📊 析实测数</span>
+    <span class="q-chip" onclick="sendQuickPrompt('如果当前测试点电压异常，请按真实网表给出 3 步具体万用表排查顺序（写明 位号.脚号）。')">🔧 异常排查</span>
+    <span class="q-chip" onclick="sendQuickPrompt('列出当前板卡最核心的几颗有源芯片及其关键供电/测试引脚。')">🔍 核心芯片</span>
+  </div>
+  <div id="chat-box" class="ai-float-body">
+    <div class="msg ai">
+      👋 我是 <strong>ProbePilot 硬件调试副驾</strong>。<br/>
+      提问会自动携带当前板卡的<strong>真实网表</strong>与<strong>万用表实时读数</strong>；回复里的 <span class="inline-pin">位号.脚号</span> 都可直接点击，原版嘉立创EDA 会立刻放大并用红/青圈锁定该焊盘！
+    </div>
+  </div>
+  <div class="ai-float-foot">
+    <input id="chat-input" style="flex:1;" placeholder="问我关于这块板的任何问题（回车发送）..." onkeydown="if(event.key==='Enter') sendCopilotMessage()" />
+    <button class="btn primary" id="btn-chat-send" onclick="sendCopilotMessage()">发送</button>
+  </div>
+</div>
+
+<!-- BUILT-IN FILE EXPLORER MODAL -->
 <div id="fs-modal" class="modal-mask" onclick="if(event.target===this) closeFileModal()">
   <div class="modal-box">
     <div class="modal-head">
-      <strong>📁 浏览并选择嘉立创EDA工程（支持 `.eprj3` / `.epro` / `.epro2`）</strong>
+      <strong>📁 打开嘉立创EDA工程（支持 `.eprj3` / `.epro` / `.epro2`）</strong>
       <button class="btn" onclick="closeFileModal()">关闭</button>
     </div>
     <div style="padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <button class="btn" onclick="browseDir('')">💻 全部磁盘</button>
-      <button class="btn" id="btn-fs-up" onclick="browseParent()">⬆ 上一级</button>
-      <input id="fs-path-input" style="flex:1;min-width:220px;" placeholder="输入目录或 .eprj3 路径回车跳转/加载" onkeydown="if(event.key==='Enter') goFsInput()" />
-      <button class="btn primary" onclick="goFsInput()">跳转 / 加载</button>
+      <button class="btn" onclick="browseDir('')">💻 磁盘</button>
+      <button class="btn" id="btn-fs-up" onclick="browseParent()">⬆ 上级</button>
+      <input id="fs-path-input" style="flex:1;min-width:220px;" placeholder="粘贴 .eprj3 / .epro 路径回车加载" onkeydown="if(event.key==='Enter') goFsInput()" />
+      <button class="btn primary" onclick="goFsInput()">加载</button>
     </div>
     <div id="fs-shortcuts" style="padding:8px 16px 0;display:flex;gap:6px;flex-wrap:wrap;"></div>
     <div id="fs-list" class="modal-body"></div>
@@ -539,31 +644,78 @@ const appState = {
   autoPollTimer: null,
   esp32Port: null,
   edaConnected: false,
+  aliveEdaSessionId: null,
   aliveEdaPath: null,
-  realPcbImage: null, // { data_url, bounds: { left, right, bottom, top } }
+  realPcbImage: null,
   preferRealImage: true,
   zoom: 1.0,
   panX: 0,
   panY: 0,
+  chatHistory: [],
+  activeVendor: 'offline',
 };
 
 function switchTab(name, btn) {
-  document.querySelectorAll('main').forEach(m => m.classList.remove('active'));
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.workspace').forEach(w => w.classList.remove('active'));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
   if (btn) btn.classList.add('active');
 }
 
-async function apiGet(url) {
-  const r = await fetch(url);
-  return await r.json();
+function toggleDropdown(id) {
+  document.getElementById(id).classList.toggle('open');
 }
-async function apiPost(url, body) {
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}),
+function closeDropdowns() {
+  document.querySelectorAll('.dropdown.open').forEach(d => d.classList.remove('open'));
+}
+window.addEventListener('click', (e) => {
+  if (!e.target.closest('.dropdown')) closeDropdowns();
+});
+
+function toggleAiFloat(forceOpen) {
+  const el = document.getElementById('ai-float');
+  if (typeof forceOpen === 'boolean') el.classList.toggle('open', forceOpen);
+  else el.classList.toggle('open');
+  if (el.classList.contains('open')) {
+    setTimeout(() => document.getElementById('chat-input')?.focus(), 50);
+  }
+}
+function toggleAiExpand() {
+  document.getElementById('ai-float').classList.toggle('expanded');
+}
+function askAiAboutLive() {
+  toggleAiFloat(true);
+  sendQuickPrompt('结合当前测试步骤和万用表实时读数，判断是否正常？如有偏差请按真实网表给出下一步该测哪几个焊盘（写明 位号.脚号）。');
+}
+
+// Make Floating AI Panel draggable by its header
+(function bindFloatDrag() {
+  let dragging = false, startX = 0, startY = 0, origRight = 20, origBottom = 72;
+  window.addEventListener('DOMContentLoaded', () => {
+    const head = document.getElementById('ai-float-drag');
+    const panel = document.getElementById('ai-float');
+    if (!head || !panel) return;
+    head.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return;
+      dragging = true; startX = e.clientX; startY = e.clientY;
+      const rect = panel.getBoundingClientRect();
+      origRight = window.innerWidth - rect.right;
+      origBottom = window.innerHeight - rect.bottom;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const nr = Math.max(8, Math.min(window.innerWidth - 200, origRight - (e.clientX - startX)));
+      const nb = Math.max(8, Math.min(window.innerHeight - 120, origBottom - (e.clientY - startY)));
+      panel.style.right = nr + 'px';
+      panel.style.bottom = nb + 'px';
+    });
+    window.addEventListener('mouseup', () => { dragging = false; });
   });
+})();
+
+async function apiGet(url) { return await (await fetch(url)).json(); }
+async function apiPost(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
   return await r.json();
 }
 
@@ -571,145 +723,92 @@ async function refreshStatus() {
   const s = await apiGet('/api/status');
   if (!s.ok) return;
 
-  // EDA status
-  const dotEda = document.getElementById('dot-eda');
-  const txtEda = document.getElementById('txt-eda');
+  // EDA
   appState.edaConnected = Boolean(s.eda.connected);
-  const alive = (s.eda.alive_sessions || []);
+  const alive = s.eda.alive_sessions || [];
   const syncBtn = document.getElementById('btn-sync-eda-open');
   if (alive.length > 0 && alive[0].sessionId) {
     appState.aliveEdaSessionId = alive[0].sessionId;
     appState.aliveEdaPath = alive[0].path || '';
-    syncBtn.style.display = 'inline-block';
+    syncBtn.style.display = 'inline-flex';
     const shortName = alive[0].title ? alive[0].title.split('|')[0].trim() : '当前工程';
-    syncBtn.textContent = '⚡ 同步当前EDA(在线/离线通用): ' + shortName;
+    syncBtn.textContent = '⚡ 同步: ' + shortName.slice(0, 12);
   } else {
     appState.aliveEdaSessionId = null;
-    appState.aliveEdaPath = null;
     syncBtn.style.display = 'none';
   }
-  if (s.eda.connected) {
-    dotEda.className = 'dot ok';
-    txtEda.textContent = '嘉立创EDA ' + (s.eda.version || '已连接');
-  } else if (s.eda.found) {
-    dotEda.className = 'dot warn';
-    txtEda.textContent = 'EDA CLI 就绪(离线解析)';
-  } else {
-    dotEda.className = 'dot';
-    txtEda.textContent = 'EDA 离线解析模式';
+  document.getElementById('dot-eda').className = 'dot ' + (s.eda.connected ? 'ok' : (s.eda.found ? 'warn' : ''));
+  document.getElementById('txt-eda').textContent = s.eda.connected ? 'EDA 已连' : 'EDA 离线';
+
+  // DMM
+  document.getElementById('dot-dmm').className = 'dot ' + (s.ut61e.detected ? 'ok' : 'warn');
+  document.getElementById('txt-dmm').textContent = s.ut61e.detected ? 'UT61E+' : '万用表';
+  if (s.ut61e.detected && document.getElementById('chk-auto-poll').checked && !appState.autoPollTimer) {
+    toggleAutoPoll();
   }
 
-  // UT61E+ status
-  const dotDmm = document.getElementById('dot-dmm');
-  const txtDmm = document.getElementById('txt-dmm');
-  appState.ut61eDetected = Boolean(s.ut61e.detected);
-  if (s.ut61e.detected) {
-    dotDmm.className = 'dot ok';
-    txtDmm.textContent = 'UT61E+ 真机已接入';
-    if (document.getElementById('chk-auto-poll').checked && !appState.autoPollTimer) {
-      toggleAutoPoll();
-    }
-  } else {
-    dotDmm.className = 'dot warn';
-    txtDmm.textContent = 'UT61E+ 未接入(Replay可用)';
+  // Scope
+  document.getElementById('dot-scope').className = 'dot ' + (s.scope.detected ? 'ok' : '');
+  document.getElementById('txt-scope').textContent = s.scope.detected ? '示波器已连' : '示波器';
+
+  // MCU serial port
+  if (s.mcu && s.mcu.serial_ports && s.mcu.serial_ports.length) {
+    appState.esp32Port = s.mcu.serial_ports[0].port;
   }
 
-  // Scope status
-  const dotScope = document.getElementById('dot-scope');
-  const txtScope = document.getElementById('txt-scope');
-  if (s.scope.detected) {
-    dotScope.className = 'dot ok';
-    txtScope.textContent = 'SCPI 示波器已接入';
-  } else {
-    dotScope.className = 'dot';
-    txtScope.textContent = '示波器 SCPI(待机/Replay)';
-  }
-
-  // MCU status
-  const dotMcu = document.getElementById('dot-mcu');
-  const txtMcu = document.getElementById('txt-mcu');
-  if (s.mcu.swd_ready || s.mcu.esp32_serial_ready) {
-    dotMcu.className = 'dot ok';
-    appState.esp32Port = (s.mcu.serial_ports[0] || {}).port || null;
-    txtMcu.textContent = s.mcu.esp32_serial_ready ? ('串口 ' + appState.esp32Port) : 'SWD 调试器就绪';
-  } else {
-    dotMcu.className = 'dot warn';
-    txtMcu.textContent = 'MCU 烧录口(同频演示就绪)';
-  }
-
-  // Cache builtin cases
   appState.builtinCases = {};
   (s.builtin_cases || []).forEach(c => { appState.builtinCases[c.id] = c.path; });
 
-  // Render LLM status & vendor config cards
-  if (s.llm) {
-    applyLlmStatus(s.llm);
-  } else {
-    renderVendors(s.vendors || [], 'offline');
-  }
+  if (s.llm) applyLlmStatus(s.llm);
 }
 
 function applyLlmStatus(llm) {
   appState.activeVendor = llm.active_vendor || 'offline';
-  const dotAi = document.getElementById('dot-ai');
-  const txtAi = document.getElementById('txt-ai');
+  const ok = llm.active_vendor && llm.active_vendor !== 'offline' && llm.active_configured;
+  document.getElementById('dot-ai').className = 'dot ' + (ok ? 'ok' : 'warn');
+  document.getElementById('txt-ai').textContent = ok ? llm.active_display_name.split(' ')[0] : '配置AI';
+  document.getElementById('fab-engine-tag').textContent = ok ? llm.active_model : '离线';
   const badge = document.getElementById('copilot-engine-badge');
-  if (llm.active_vendor && llm.active_vendor !== 'offline' && llm.active_configured) {
-    dotAi.className = 'dot ok';
-    txtAi.textContent = `AI: ${llm.active_display_name} (${llm.active_model})`;
-    badge.textContent = `${llm.active_display_name} · ${llm.active_model}`;
-    badge.className = 'badge pass';
-  } else {
-    dotAi.className = 'dot warn';
-    txtAi.textContent = 'AI: 未配Key(点此配DeepSeek)';
-    badge.textContent = '本地离线规则';
-    badge.className = 'badge';
-  }
+  badge.textContent = ok ? `${llm.active_display_name} · ${llm.active_model}` : '本地离线';
+  badge.className = 'tag ' + (ok ? 'pass' : '');
   renderVendors(llm.vendors || [], llm.active_vendor || 'offline');
 }
 
 function renderVendors(vendors, activeVendor = 'offline') {
   const sel = document.getElementById('active-vendor-select');
-  sel.innerHTML = '<option value="offline">离线确定性硬件故障树（零费用，瞬时响应）</option>';
+  sel.innerHTML = '<option value="offline">离线确定性硬件故障树（0费用）</option>';
   const grid = document.getElementById('vendor-grid');
   grid.innerHTML = '';
-
   vendors.forEach(v => {
     const opt = document.createElement('option');
     opt.value = v.vendor_id;
-    opt.textContent = `${v.display_name} (${v.model || v.default_model}) ${v.configured ? '[已就绪]' : '[未配Key]'}`;
+    opt.textContent = `${v.display_name} (${v.model || v.default_model}) ${v.configured ? '[已就绪]' : ''}`;
     sel.appendChild(opt);
 
     const choices = (v.model_choices || [v.default_model]).map(m =>
       `<option value="${m}" ${m === (v.model || v.default_model) ? 'selected' : ''}>${m}</option>`
     ).join('');
-
     const card = document.createElement('div');
     card.className = 'vendor-card' + (v.vendor_id === activeVendor ? ' selected' : '');
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
         <strong>${v.display_name}</strong>
-        <span class="badge ${v.is_active ? 'pass' : (v.configured ? 'mcu' : '')}">
-          ${v.is_active ? '⭐ 当前默认' : (v.configured ? 'Key 已保存' : '未配置')}
-        </span>
+        <span class="tag ${v.is_active ? 'pass' : (v.configured ? 'mcu' : '')}">${v.is_active ? '⭐ 默认' : (v.configured ? '已配置' : '未配置')}</span>
       </div>
-      <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">
-        环境变量：<code>${v.api_key_env}</code> ｜ 协议：${v.protocol}
-      </div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:8px;">环境变量 <code>${v.api_key_env}</code></div>
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <input id="key-${v.vendor_id}" type="password" placeholder="${v.api_key_masked ? ('已保存: ' + v.api_key_masked + '（留空不改）') : '粘贴 API Key (如 sk-...)'}" />
+        <input id="key-${v.vendor_id}" type="password" placeholder="${v.api_key_masked ? ('已存: ' + v.api_key_masked) : '粘贴 API Key (sk-...)'}" />
         <select id="model-${v.vendor_id}">${choices}</select>
         <div class="row">
           <button class="btn primary" onclick="saveVendorKey('${v.vendor_id}', false)">💾 保存</button>
-          <button class="btn green" onclick="saveVendorKey('${v.vendor_id}', true)">⭐ 保存并设为默认</button>
-          <button class="btn" onclick="testVendorConn('${v.vendor_id}')">🔌 测试连通</button>
+          <button class="btn green" onclick="saveVendorKey('${v.vendor_id}', true)">⭐ 设为默认</button>
+          <button class="btn" onclick="testVendorConn('${v.vendor_id}')">🔌 测通</button>
         </div>
         <div id="test-msg-${v.vendor_id}" style="font-size:11px;color:var(--muted);"></div>
       </div>
     `;
     grid.appendChild(card);
   });
-
   sel.value = activeVendor;
   sel.onchange = async () => {
     const res = await apiPost('/api/llm/config', { active_vendor: sel.value });
@@ -720,349 +819,220 @@ function renderVendors(vendors, activeVendor = 'offline') {
 async function saveVendorKey(vid, setActive) {
   const keyVal = (document.getElementById('key-' + vid)?.value || '').trim();
   const modelVal = document.getElementById('model-' + vid)?.value || '';
-  const msgEl = document.getElementById('test-msg-' + vid);
-  msgEl.textContent = '⏳ 正在保存到本机 llm_keys.json...';
-  const res = await apiPost('/api/llm/config', {
-    vendor_id: vid,
-    api_key: keyVal || null,
-    model: modelVal,
-    set_active: setActive,
-  });
+  const res = await apiPost('/api/llm/config', { vendor_id: vid, api_key: keyVal || null, model: modelVal, set_active: setActive });
   if (res.ok) {
     applyLlmStatus(res);
-    const el2 = document.getElementById('test-msg-' + vid);
-    if (el2) el2.innerHTML = `<span style="color:#4ade80;">✅ 已安全保存至本地 llm_keys.json${setActive ? ' 并设为默认引擎' : ''}！</span>`;
-  } else {
-    msgEl.innerHTML = `<span style="color:#f87171;">❌ 保存失败：${res.error}</span>`;
+    const el = document.getElementById('test-msg-' + vid);
+    if (el) el.innerHTML = `<span style="color:#4ade80;">✅ 已保存${setActive ? '并设为默认' : ''}</span>`;
   }
 }
 
 async function testVendorConn(vid) {
   const keyVal = (document.getElementById('key-' + vid)?.value || '').trim();
   const modelVal = document.getElementById('model-' + vid)?.value || '';
-  const msgEl = document.getElementById('test-msg-' + vid);
-  msgEl.textContent = '⏳ 正在发起实时连通测试...';
-  const res = await apiPost('/api/llm/test', {
-    vendor_id: vid,
-    api_key: keyVal || null,
-    model: modelVal,
-  });
-  if (res.ok) {
-    msgEl.innerHTML = `<span style="color:#4ade80;">✅ 连通成功！模型 ${res.model}，耗时 ${res.latency_ms}ms（回复: ${res.reply_preview}）</span>`;
-  } else {
-    msgEl.innerHTML = `<span style="color:#f87171;">❌ 连通失败：${res.error}</span>`;
-  }
+  const el = document.getElementById('test-msg-' + vid);
+  el.textContent = '⏳ 测试中...';
+  const res = await apiPost('/api/llm/test', { vendor_id: vid, api_key: keyVal || null, model: modelVal });
+  el.innerHTML = res.ok
+    ? `<span style="color:#4ade80;">✅ 连通 (${res.latency_ms}ms · ${res.model})</span>`
+    : `<span style="color:#f87171;">❌ ${res.error}</span>`;
 }
 
-async function loadBuiltinCase(caseId) {
-  const path = appState.builtinCases[caseId];
-  if (!path) {
-    alert('未找到内置案例：' + caseId);
-    return;
-  }
-  await loadProjectPath(path);
-}
-
+// --- Built-in File Explorer ---
 let fsParentDir = '';
-
-async function pickLocalProject() {
-  document.getElementById('fs-modal').classList.add('open');
-  await browseDir('');
-}
-
-function closeFileModal() {
-  document.getElementById('fs-modal').classList.remove('open');
-}
-
-async function browseParent() {
-  await browseDir(fsParentDir || '');
-}
-
+async function pickLocalProject() { document.getElementById('fs-modal').classList.add('open'); await browseDir(''); }
+function closeFileModal() { document.getElementById('fs-modal').classList.remove('open'); }
+async function browseParent() { await browseDir(fsParentDir || ''); }
 async function goFsInput() {
   const val = document.getElementById('fs-path-input').value.trim().replace(/^["']|["']$/g, '');
   if (!val) { await browseDir(''); return; }
   const low = val.toLowerCase();
   if (low.endsWith('.eprj3') || low.endsWith('.epro') || low.endsWith('.epro2')) {
-    closeFileModal();
-    document.getElementById('manual-eprj3-path').value = val;
-    await loadProjectPath(val);
-    return;
+    closeFileModal(); await loadProjectPath(val); return;
   }
   await browseDir(val);
 }
-
 async function browseDir(dirPath) {
   const res = await apiGet('/api/fs/list?dir=' + encodeURIComponent(dirPath || ''));
-  if (!res.ok) {
-    alert('打开目录失败：' + (res.error || '未知错误'));
-    return;
-  }
+  if (!res.ok) { alert(res.error); return; }
   fsParentDir = res.parent_dir || '';
   document.getElementById('fs-path-input').value = res.current_dir || '';
   document.getElementById('btn-fs-up').disabled = !res.current_dir;
-
   const scBox = document.getElementById('fs-shortcuts');
   if (res.shortcuts && res.shortcuts.length) {
-    scBox.innerHTML = '<span style="font-size:11px;color:var(--muted);align-self:center;">快捷目录：</span>' +
-      res.shortcuts.map(s => `<button class="btn" onclick="browseDir(${JSON.stringify(s.path).replace(/"/g, '&quot;')})">${s.name}</button>`).join('');
-  } else if (!dirPath) {
-    scBox.innerHTML = '';
-  }
+    scBox.innerHTML = res.shortcuts.map(s => `<button class="btn" onclick="browseDir(${JSON.stringify(s.path).replace(/"/g, '&quot;')})">${s.name}</button>`).join('');
+  } else if (!dirPath) scBox.innerHTML = '';
 
   const list = document.getElementById('fs-list');
-  if (!res.entries.length) {
-    list.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:12px;">此目录为空或无 `.eprj3` 工程文件。</div>';
-    return;
-  }
-
   list.innerHTML = '';
   res.entries.forEach(item => {
     const div = document.createElement('div');
     div.className = 'fs-item' + (item.has_eprj3 ? ' eprj' : '');
     if (item.kind === 'eprj3_file') {
-      div.innerHTML = `<span>📄 <strong>${item.name}</strong></span><button class="btn green">加载此工程</button>`;
-      div.onclick = async () => {
-        closeFileModal();
-        document.getElementById('manual-eprj3-path').value = item.path;
-        await loadProjectPath(item.path);
-      };
+      div.innerHTML = `<span>📄 <strong>${item.name}</strong></span><button class="btn green">加载</button>`;
+      div.onclick = async () => { closeFileModal(); await loadProjectPath(item.path); };
     } else if (item.kind === 'eprj3_dir') {
-      div.innerHTML = `<span>📦 <strong>${item.name}</strong> <span class="badge pass">含 .eprj3 工程</span></span><div class="row"><button class="btn green btn-open-proj">直接加载</button><button class="btn btn-enter">进入</button></div>`;
-      div.querySelector('.btn-open-proj').onclick = async (e) => {
-        e.stopPropagation();
-        closeFileModal();
-        document.getElementById('manual-eprj3-path').value = item.path;
-        await loadProjectPath(item.path);
-      };
-      div.querySelector('.btn-enter').onclick = (e) => { e.stopPropagation(); browseDir(item.path); };
+      div.innerHTML = `<span>📦 <strong>${item.name}</strong> <span class="tag pass">工程</span></span><div class="row"><button class="btn green b-open">加载</button><button class="btn b-in">进入</button></div>`;
+      div.querySelector('.b-open').onclick = async (e) => { e.stopPropagation(); closeFileModal(); await loadProjectPath(item.path); };
+      div.querySelector('.b-in').onclick = (e) => { e.stopPropagation(); browseDir(item.path); };
       div.onclick = () => browseDir(item.path);
     } else {
-      const icon = item.kind === 'drive' ? '💾' : '📁';
-      div.innerHTML = `<span>${icon} ${item.name}</span><span style="font-size:11px;color:var(--muted);">进入 ›</span>`;
+      div.innerHTML = `<span>${item.kind === 'drive' ? '💾' : '📁'} ${item.name}</span><span style="font-size:11px;color:var(--muted);">›</span>`;
       div.onclick = () => browseDir(item.path);
     }
     list.appendChild(div);
   });
 }
 
-async function loadManualPath() {
-  const p = document.getElementById('manual-eprj3-path').value.trim();
-  if (!p) { alert('请先粘贴 `.eprj3` 文件或目录路径'); return; }
-  await loadProjectPath(p);
+// --- Load Project (Live EDA or Offline File) ---
+async function loadBuiltinCase(caseId) {
+  const path = appState.builtinCases[caseId];
+  if (path) await loadProjectPath(path);
 }
-
 async function loadActiveEdaProject() {
   stopBlink();
-  const lbl = document.getElementById('lbl-eda-sync');
-  lbl.textContent = '⏳ 正在直连嘉立创EDA内存读取全板器件与精确焊盘...';
+  document.getElementById('lbl-eda-sync').textContent = '⏳ 同步EDA中...';
   const data = await apiPost('/api/project/load_live_eda', {
     session_id: appState.aliveEdaSessionId || '',
     path: appState.aliveEdaPath || '',
   });
-  if (!data.ok) {
-    alert('直连同步当前EDA工程失败：' + (data.error || '请确认嘉立创EDA已打开含PCB的工程'));
-    return;
-  }
-  appState.loaded = data;
-  appState.selectedStepIdx = 0;
-  appState.stepStatuses = {};
-  appState.highlightFaults = [];
-  appState.realPcbImage = null;
-  appState.zoom = 1.0;
-  appState.panX = 0;
-  appState.panY = 0;
-  document.getElementById('diag-card').style.display = 'none';
-  document.getElementById('hil-verdict-box').innerHTML = '';
-
-  renderProject();
-  selectStep(0, false);
-  renderBomTab();
+  if (!data.ok) { alert(data.error || '同步失败'); return; }
+  applyLoadedBoard(data);
   await captureRealEdaImage(true);
 }
-
 async function loadProjectPath(path) {
   stopBlink();
   const data = await apiPost('/api/project/load', { path });
-  if (!data.ok) {
-    alert('工程加载失败：' + data.error);
-    return;
-  }
+  if (!data.ok) { alert('加载失败：' + data.error); return; }
+  applyLoadedBoard(data);
+  if (appState.edaConnected) await captureRealEdaImage(true);
+}
+
+function applyLoadedBoard(data) {
   appState.loaded = data;
   appState.selectedStepIdx = 0;
   appState.stepStatuses = {};
   appState.highlightFaults = [];
   appState.realPcbImage = null;
-  appState.zoom = 1.0;
-  appState.panX = 0;
-  appState.panY = 0;
+  appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
   document.getElementById('diag-card').style.display = 'none';
+  document.getElementById('ai-blocks-box').style.display = 'none';
   document.getElementById('hil-verdict-box').innerHTML = '';
 
-  renderProject();
-  selectStep(0, false);
-  renderBomTab();
-
-  // If EasyEDA Pro is connected and has this project open, automatically grab real 1:1 rendered PCB image!
-  if (appState.edaConnected) {
-    await captureRealEdaImage(true);
-  }
-}
-
-function renderProject() {
-  const d = appState.loaded;
+  const d = data;
   document.getElementById('proj-title').textContent = d.summary.project_name;
-  const typeMap = {
-    stm32_board: 'STM32 调试板',
-    esp32_board: 'ESP32 联调板',
-    ldo_power_board: 'LDO 纯电源板',
-    mixed_board: '通用硬件板',
-  };
-  document.getElementById('proj-type').textContent = typeMap[d.summary.board_type] || d.summary.board_type;
-  document.getElementById('proj-summary').textContent = d.plan.summary;
+  document.getElementById('proj-title').title = d.summary.project_name;
+  const tmap = { stm32_board: 'STM32', esp32_board: 'ESP32', ldo_power_board: '电源板', mixed_board: '硬件板' };
+  document.getElementById('proj-type').textContent = `${tmap[d.summary.board_type] || '板卡'} · ${d.summary.component_count}件`;
+
   renderStepsList();
   updateMcuPanelState();
+  selectStep(0, false);
+  renderBomTab();
 }
 
-function updateMcuPanelState() {
-  stopBlink();
-  const d = appState.loaded;
-  const badge = document.getElementById('mcu-transport');
-  const title = document.getElementById('led-status-title');
-  const sub = document.getElementById('led-status-sub');
-  const cmd = document.getElementById('mcu-wire-cmd');
-  if (!d) return;
-
-  const mcus = d.summary.mcus || [];
-  const leds = d.summary.leds || [];
-  const mcuLeds = leds.filter(l => l.control_type === 'mcu_gpio');
-
-  if (mcus.length === 0) {
-    badge.textContent = '无主控芯片';
-    badge.className = 'badge cold';
-    title.textContent = '⚠️ 未检测到单片机 / 控制芯片';
-    const pwrLedTxt = leds.length
-      ? `检测到非受控电源指示灯（${leds.map(l => l.led_designator).join(', ')}），请直接上电观察并用万用表实测。`
-      : '当前工程为纯电源/模拟电路板（无 STM32/ESP32 等主控），不支持烧录口控灯。';
-    sub.textContent = pwrLedTxt;
-    cmd.textContent = 'N/A — 当前板卡未检测到 MCU，烧录口控灯已自动锁定拦截。';
-  } else if (mcuLeds.length === 0) {
-    const m = mcus[0];
-    badge.textContent = `${m.family.toUpperCase()} (无受控LED)`;
-    badge.className = 'badge cold';
-    title.textContent = `已识别主控 ${m.designator} (${m.part})，但未发现 GPIO 受控 LED`;
-    sub.textContent = '网表中未追踪到该 MCU 引脚驱动的 LED 链路，避免盲目翻转未知引脚。';
-    cmd.textContent = `MCU=${m.part} · 未绑定受控 LED 引脚`;
-  } else {
-    const m = mcus[0];
-    const l = mcuLeds[0];
-    badge.textContent = `${m.family.toUpperCase()} · ${l.mcu_pin_name || 'GPIO'} 就绪`;
-    badge.className = 'badge pass';
-    title.textContent = `已自动锁定：${m.designator}(${m.part}) → ${l.led_designator} (${l.mcu_pin_name})`;
-    sub.textContent = `有效电平：${l.active_level === 'low' ? '低电平点亮' : '高电平点亮'}，点击下方按钮启动 1Hz 同频闪烁并与实物对比。`;
-    cmd.textContent = `待下发：${m.family.toUpperCase()} ${l.mcu_pin_name} → ${l.led_designator}`;
-  }
-}
-
+// Compact 2-line step cards (no walls of text!)
 function renderStepsList() {
   const list = document.getElementById('steps-list');
   const steps = appState.loaded.plan.steps;
   list.innerHTML = '';
-  const phaseBadge = {
-    cold_check: ['冷测防短路', 'cold'],
-    power_check: ['上电测压', 'power'],
-    ripple_check: ['示波器纹波', 'ripple'],
-    mcu_control: ['烧录口点灯', 'mcu'],
-    visual_verify: ['视觉核对', 'mcu'],
-  };
+  const iconMap = { cold_check: ['🛡', 'cold'], power_check: ['⚡', 'power'], ripple_check: ['〰', 'ripple'], mcu_control: ['💡', 'mcu'], visual_verify: ['👁', 'mcu'] };
 
   steps.forEach((s, idx) => {
-    const [plabel, pcls] = phaseBadge[s.phase] || [s.phase, ''];
+    const [ic, cls] = iconMap[s.phase] || ['•', ''];
     const st = appState.stepStatuses[s.step_id];
-    const stBadge = st === 'pass' ? '<span class="badge pass">✅ 通过</span>' : (st === 'fail' ? '<span class="badge fail">❌ 异常</span>' : '');
+    const stHtml = st === 'pass' ? '<span class="tag pass">✓</span>' : (st === 'fail' ? '<span class="tag fail">✗</span>' : '');
+    const pinHint = s.red_probe ? `${s.red_probe.designator}.${s.red_probe.pad || '1'}` : (s.net_name || '');
+    const expHint = s.expected?.nominal !== undefined ? `${s.expected.nominal}V` : (s.expected?.min ? `>${s.expected.min}${s.expected.unit}` : (s.expected?.max ? `≤${s.expected.max}${s.expected.unit}` : ''));
+
     const div = document.createElement('div');
-    div.className = 'step-item' + (idx === appState.selectedStepIdx ? ' active' : '');
-    div.onclick = () => selectStep(idx);
+    div.className = 'step-pill' + (idx === appState.selectedStepIdx ? ' active' : '');
+    div.onclick = () => selectStep(idx, true);
     div.innerHTML = `
-      <div class="step-head">
-        <span class="badge ${pcls}">${s.step_id} · ${plabel}</span>
-        ${stBadge}
+      <div class="step-row1">
+        <span class="step-title">${ic} ${s.net_name || s.title}</span>
+        ${stHtml || `<span class="tag ${cls}">${s.step_id.replace('STEP_','')}</span>`}
       </div>
-      <div style="font-size:13px;font-weight:600;margin-bottom:4px;">${s.title}</div>
-      <div class="step-desc">${s.instruction}</div>
+      <div class="step-row2">
+        <span>🔴 ${pinHint}</span>
+        <strong>${expHint}</strong>
+      </div>
     `;
     list.appendChild(div);
   });
 }
 
 function selectStep(idx, triggerEda = true) {
+  if (!appState.loaded || !appState.loaded.plan.steps.length) return;
   appState.selectedStepIdx = idx;
   const step = appState.loaded.plan.steps[idx];
   renderStepsList();
   renderPcbSvg(step);
-  document.getElementById('guide-title').textContent = `${step.step_id}：${step.title}`;
-  document.getElementById('guide-text').innerHTML = `${step.instruction}<br/><span style="color:#fbbf24;">🛡 安全提示：${step.safety_tip || '确认表笔不碰相邻焊盘防短路。'}</span>`;
-  document.getElementById('lbl-red').textContent = step.red_probe ? `${step.red_probe.designator}.${step.red_probe.pad || '1'} (${step.red_probe.net})` : '无';
-  document.getElementById('lbl-black').textContent = step.black_probe ? `${step.black_probe.designator}.${step.black_probe.pad || '1'} (${step.black_probe.net})` : 'GND';
-  document.getElementById('lbl-hl').textContent = appState.highlightFaults.length ? appState.highlightFaults.join(', ') : '无';
+
+  const redTxt = step.red_probe ? `${step.red_probe.designator}.${step.red_probe.pad || '1'} (${step.red_probe.net})` : '-';
+  const blkTxt = step.black_probe ? `${step.black_probe.designator}.${step.black_probe.pad || '1'} (${step.black_probe.net})` : 'GND';
+  document.getElementById('lbl-red').textContent = redTxt;
+  document.getElementById('lbl-black').textContent = blkTxt;
+  document.getElementById('guide-brief').textContent = step.title;
+  document.getElementById('guide-brief').title = step.instruction;
+
+  document.getElementById('detail-step-id').textContent = `${step.step_id} · ${step.title}`;
+  const exp = step.expected || {};
+  document.getElementById('detail-expected').textContent =
+    exp.nominal !== undefined ? `预期 ${exp.nominal}V` : (exp.min ? `> ${exp.min}${exp.unit}` : (exp.max ? `≤ ${exp.max}${exp.unit}` : '核对'));
+  document.getElementById('detail-instruction').textContent = step.instruction;
+  document.getElementById('detail-safety').textContent = step.safety_tip ? ('🛡 ' + step.safety_tip) : '';
 
   if (triggerEda && appState.edaConnected && document.getElementById('chk-auto-eda').checked) {
     highlightInEda(false);
   }
 }
 
+// --- PCB Canvas Render + Zoom/Pan ---
 function togglePcbRenderMode() {
   appState.preferRealImage = !appState.preferRealImage;
   if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
 }
-
 function resetPcbZoom() {
   appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
   if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
 }
-
 async function captureRealEdaImage(silent = false) {
   if (!appState.loaded) return;
-  const lbl = document.getElementById('lbl-eda-sync');
-  lbl.textContent = '⏳ 正在从嘉立创EDA获取原版 1:1 PCB 渲染图...';
+  document.getElementById('lbl-eda-sync').textContent = '⏳ 抓实图...';
   const res = await apiPost('/api/eda/capture_pcb', {});
   if (res.ok && res.data_url && res.bounds) {
     appState.realPcbImage = { data_url: res.data_url, bounds: res.bounds };
     appState.preferRealImage = true;
-    lbl.textContent = `✅ 已同步原版EDA真实渲染图 (${Math.round((res.size || 0) / 1024)} KB)`;
+    document.getElementById('lbl-eda-sync').textContent = '✅ 1:1 实图';
     renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
   } else {
-    lbl.textContent = '矢量几何视图（如需实图请在嘉立创EDA中打开此工程）';
-    if (!silent) alert(res.reason || '未获取到嘉立创EDA画布图像');
+    document.getElementById('lbl-eda-sync').textContent = '矢量图';
+    if (!silent) alert(res.reason || '未获取到EDA画布图像');
   }
 }
 
 function renderPcbSvg(step) {
   const svg = document.getElementById('pcb-svg');
   const d = appState.loaded;
-  const W = 800, H = 500;
+  const W = 900, H = 600;
   const useImg = Boolean(appState.preferRealImage && appState.realPcbImage && appState.realPcbImage.bounds);
 
-  let b;
-  let scaleX, scaleY, offX, offY;
+  let b, scaleX, scaleY, offX, offY;
   if (useImg) {
     const rb = appState.realPcbImage.bounds;
     b = { min_x: rb.left, max_x: rb.right, min_y: rb.bottom, max_y: rb.top };
-    const spanX = Math.max(b.max_x - b.min_x, 1);
-    const spanY = Math.max(b.max_y - b.min_y, 1);
-    scaleX = W / spanX;
-    scaleY = H / spanY;
+    scaleX = W / Math.max(b.max_x - b.min_x, 1);
+    scaleY = H / Math.max(b.max_y - b.min_y, 1);
     offX = 0; offY = 0;
   } else {
     b = d.summary.board_bounds || { min_x: 0, max_x: 100, min_y: 0, max_y: 80 };
-    const pad = 28;
-    const spanX = Math.max(b.max_x - b.min_x, 10);
-    const spanY = Math.max(b.max_y - b.min_y, 10);
+    const pad = 36;
+    const spanX = Math.max(b.max_x - b.min_x, 10), spanY = Math.max(b.max_y - b.min_y, 10);
     const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
     scaleX = scale; scaleY = scale;
-    offX = (W - spanX * scale) / 2;
-    offY = (H - spanY * scale) / 2;
+    offX = (W - spanX * scale) / 2; offY = (H - spanY * scale) / 2;
   }
-
   const tx = x => offX + (x - b.min_x) * scaleX;
   const ty = y => H - (offY + (y - b.min_y) * scaleY);
 
@@ -1073,248 +1043,162 @@ function renderPcbSvg(step) {
   const invZ = 1 / Math.max(appState.zoom, 0.5);
 
   let inner = '';
-
   if (useImg) {
-    // 100% Real EasyEDA Pro rendered PCB image aligned pixel-for-pixel to bounds!
     inner += `<image href="${appState.realPcbImage.data_url}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>`;
   } else {
-    inner += `
-      <defs>
-        <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.07)" stroke-width="1"/>
-        </pattern>
-      </defs>
-      <rect x="0" y="0" width="${W}" height="${H}" fill="url(#grid)"/>
-    `;
-    // 1. Real Board Outline (Layer 11)
+    inner += `<defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.06)" stroke-width="1"/></pattern></defs><rect x="0" y="0" width="${W}" height="${H}" fill="url(#grid)"/>`;
     const outlines = geom.outlines || [];
-    if (outlines.length > 0) {
+    if (outlines.length) {
       outlines.forEach(poly => {
         const pts = poly.map(pt => `${tx(pt[0]).toFixed(1)},${ty(pt[1]).toFixed(1)}`).join(' ');
-        inner += `<polygon points="${pts}" fill="#0a2e23" fill-opacity="0.72" stroke="#eab308" stroke-width="${(1.8 * invZ).toFixed(2)}"/>`;
+        inner += `<polygon points="${pts}" fill="#0a2e23" fill-opacity="0.72" stroke="#eab308" stroke-width="${(1.8*invZ).toFixed(2)}"/>`;
       });
     } else {
-      inner += `<rect x="24" y="24" width="${W - 48}" height="${H - 48}" rx="10" fill="#0c3b2e" stroke="#22c55e" stroke-opacity="0.55" stroke-width="2"/>`;
+      inner += `<rect x="30" y="30" width="${W-60}" height="${H-60}" rx="10" fill="#0c3b2e" stroke="#22c55e" stroke-opacity="0.5" stroke-width="2"/>`;
     }
-    // 2. Real Copper Tracks (Top Red / Bottom Blue)
     (geom.tracks || []).forEach(tr => {
-      const color = tr[4] === 1 ? '#ef4444' : '#3b82f6';
-      const sw = Math.max(0.7 * invZ, Math.min(tr[5] * scaleX, 3.5 * invZ));
-      inner += `<line x1="${tx(tr[0]).toFixed(1)}" y1="${ty(tr[1]).toFixed(1)}" x2="${tx(tr[2]).toFixed(1)}" y2="${ty(tr[3]).toFixed(1)}" stroke="${color}" stroke-opacity="0.55" stroke-width="${sw.toFixed(2)}" stroke-linecap="round"/>`;
+      const sw = Math.max(0.7 * invZ, Math.min(tr[5] * scaleX, 3.2 * invZ));
+      inner += `<line x1="${tx(tr[0]).toFixed(1)}" y1="${ty(tr[1]).toFixed(1)}" x2="${tx(tr[2]).toFixed(1)}" y2="${ty(tr[3]).toFixed(1)}" stroke="${tr[4]===1?'#ef4444':'#3b82f6'}" stroke-opacity="0.52" stroke-width="${sw.toFixed(2)}" stroke-linecap="round"/>`;
     });
-    // 3. Real Vias
     (geom.vias || []).forEach(v => {
-      const r = Math.max(1.2 * invZ, Math.min((v[2] * scaleX) / 2, 4 * invZ));
-      inner += `<circle cx="${tx(v[0]).toFixed(1)}" cy="${ty(v[1]).toFixed(1)}" r="${r.toFixed(2)}" fill="#cbd5e1" fill-opacity="0.7" stroke="#0f172a" stroke-width="${(0.5 * invZ).toFixed(2)}"/>`;
+      const r = Math.max(1.1 * invZ, Math.min((v[2]*scaleX)/2, 3.5*invZ));
+      inner += `<circle cx="${tx(v[0]).toFixed(1)}" cy="${ty(v[1]).toFixed(1)}" r="${r.toFixed(2)}" fill="#cbd5e1" fill-opacity="0.68"/>`;
     });
   }
 
-  // 4. Proportionally scaled real component footprints (clickable & never bloated!)
   const dense = d.components.length > 40;
   d.components.forEach(c => {
     const cx = tx(c.x), cy = ty(c.y);
-    const isFault = faults.has(c.designator);
-    const isTarget = targets.has(c.designator);
+    const isFault = faults.has(c.designator), isTarget = targets.has(c.designator);
     const sz = compSizes[c.designator];
-    let rw, rh;
-    if (sz) {
-      rw = Math.max(5 * invZ, sz[0] * scaleX);
-      rh = Math.max(4 * invZ, sz[1] * scaleY);
-    } else {
-      const isIc = c.designator.startsWith('U');
-      rw = (dense ? (isIc ? 16 : 9) : (isIc ? 44 : 26)) * invZ;
-      rh = (dense ? (isIc ? 12 : 6) : (isIc ? 30 : 16)) * invZ;
-    }
-
-    const fill = isFault ? 'rgba(239,68,68,0.45)' : (isTarget ? 'rgba(56,189,248,0.32)' : (useImg ? 'rgba(255,255,255,0.01)' : 'rgba(15,23,42,0.72)'));
-    const stroke = isFault ? '#ef4444' : (isTarget ? '#38bdf8' : (useImg ? 'transparent' : '#94a3b8'));
-    const sw = (isFault || isTarget ? 2.2 : 0.8) * invZ;
+    const rw = sz ? Math.max(5*invZ, sz[0]*scaleX) : ((dense ? 10 : 28) * invZ);
+    const rh = sz ? Math.max(4*invZ, sz[1]*scaleY) : ((dense ? 7 : 18) * invZ);
+    const fill = isFault ? 'rgba(239,68,68,0.45)' : (isTarget ? 'rgba(56,189,248,0.28)' : (useImg ? 'rgba(255,255,255,0.01)' : 'rgba(15,23,42,0.72)'));
+    const stroke = isFault ? '#ef4444' : (isTarget ? '#38bdf8' : (useImg ? 'transparent' : '#64748b'));
     const showLabel = isFault || isTarget || !dense || appState.zoom >= 2.2;
-    const fontSize = Math.max(6, (dense ? 8 : 11) * invZ);
-
-    inner += `
-      <g style="cursor:pointer;" onclick="alert('${c.designator} | ${c.mpn || c.value || ''} | 封装: ${c.footprint || '-'} | 引脚网表: ${JSON.stringify(c.pad_nets)}')">
-        <rect x="${(cx - rw/2).toFixed(1)}" y="${(cy - rh/2).toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${(2 * invZ).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw.toFixed(2)}"/>
-        ${showLabel ? `<text x="${cx.toFixed(1)}" y="${(cy + fontSize * 0.35).toFixed(1)}" text-anchor="middle" fill="${isFault ? '#fecaca' : (isTarget ? '#e0f2fe' : '#e2e8f0')}" font-size="${fontSize.toFixed(1)}" font-weight="700" style="paint-order:stroke;stroke:#020617;stroke-width:${(2.5*invZ).toFixed(1)}px;">${c.designator}</text>` : ''}
-      </g>
-    `;
+    const fs = Math.max(6, (dense ? 8.5 : 11) * invZ);
+    inner += `<g style="cursor:pointer;" onclick="alert('${c.designator} | ${c.mpn || c.value || ''} | 封装:${c.footprint||'-'} | 引脚:${JSON.stringify(c.pad_nets)}')"><rect x="${(cx-rw/2).toFixed(1)}" y="${(cy-rh/2).toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${(2*invZ).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${((isFault||isTarget?2:0.7)*invZ).toFixed(2)}"/>${showLabel?`<text x="${cx.toFixed(1)}" y="${(cy+fs*0.35).toFixed(1)}" text-anchor="middle" fill="${isFault?'#fecaca':'#e2e8f0'}" font-size="${fs.toFixed(1)}" font-weight="700" style="paint-order:stroke;stroke:#020617;stroke-width:${(2.5*invZ).toFixed(1)}px;">${c.designator}</text>`:''}</g>`;
   });
 
-  // 5. Black probe marker (GND)
   if (step && step.black_probe) {
     const bx = tx(step.black_probe.x), by = ty(step.black_probe.y);
-    inner += `
-      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="${(14*invZ).toFixed(1)}" fill="none" stroke="#38bdf8" stroke-width="${(2.2*invZ).toFixed(1)}" class="pulse-blk"/>
-      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="${(5.5*invZ).toFixed(1)}" fill="#0f172a" stroke="#38bdf8" stroke-width="${(2.5*invZ).toFixed(1)}"/>
-      <text x="${(bx + 9*invZ).toFixed(1)}" y="${(by - 8*invZ).toFixed(1)}" fill="#7dd3fc" font-size="${(12*invZ).toFixed(1)}" font-weight="800" style="paint-order:stroke;stroke:#020617;stroke-width:${(3*invZ).toFixed(1)}px;">黑表笔 ${step.black_probe.designator}</text>
-    `;
+    inner += `<circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="${(14*invZ).toFixed(1)}" fill="none" stroke="#38bdf8" stroke-width="${(2.2*invZ).toFixed(1)}" class="pulse-blk"/><circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="${(5*invZ).toFixed(1)}" fill="#0f172a" stroke="#38bdf8" stroke-width="${(2.5*invZ).toFixed(1)}"/>`;
   }
-  // 6. Red probe marker (Target test point)
   if (step && step.red_probe) {
     const rx = tx(step.red_probe.x), ry = ty(step.red_probe.y);
-    inner += `
-      <circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="${(15*invZ).toFixed(1)}" fill="none" stroke="#ef4444" stroke-width="${(2.6*invZ).toFixed(1)}" class="pulse-red"/>
-      <circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="${(6*invZ).toFixed(1)}" fill="#ef4444" stroke="#fff" stroke-width="${(2*invZ).toFixed(1)}"/>
-      <text x="${(rx + 9*invZ).toFixed(1)}" y="${(ry - 8*invZ).toFixed(1)}" fill="#fca5a5" font-size="${(13*invZ).toFixed(1)}" font-weight="800" style="paint-order:stroke;stroke:#020617;stroke-width:${(3*invZ).toFixed(1)}px;">红表笔 ${step.red_probe.designator}</text>
-    `;
+    inner += `<circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="${(15*invZ).toFixed(1)}" fill="none" stroke="#ef4444" stroke-width="${(2.6*invZ).toFixed(1)}" class="pulse-red"/><circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="${(5.5*invZ).toFixed(1)}" fill="#ef4444" stroke="#fff" stroke-width="${(2*invZ).toFixed(1)}"/>`;
   }
 
-  // Apply pan & zoom viewBox
-  const vw = W / appState.zoom;
-  const vh = H / appState.zoom;
-  const vx = (W - vw) / 2 - appState.panX;
-  const vy = (H - vh) / 2 - appState.panY;
-  svg.setAttribute('viewBox', `${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
+  const vw = W / appState.zoom, vh = H / appState.zoom;
+  svg.setAttribute('viewBox', `${((W-vw)/2 - appState.panX).toFixed(1)} ${((H-vh)/2 - appState.panY).toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
   svg.innerHTML = inner;
 }
+
+(function bindPcbZoomPan() {
+  let dragging = false, lx = 0, ly = 0;
+  window.addEventListener('DOMContentLoaded', () => {
+    const wrap = document.getElementById('pcb-wrap');
+    wrap.addEventListener('wheel', (e) => {
+      if (!appState.loaded) return;
+      e.preventDefault();
+      appState.zoom = Math.max(0.6, Math.min(12.0, appState.zoom * (e.deltaY < 0 ? 1.18 : 0.85)));
+      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+    }, { passive: false });
+    wrap.addEventListener('mousedown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; wrap.style.cursor = 'grabbing'; });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging || !appState.loaded) return;
+      appState.panX += (e.clientX - lx) / appState.zoom;
+      appState.panY += (e.clientY - ly) / appState.zoom;
+      lx = e.clientX; ly = e.clientY;
+      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+    });
+    window.addEventListener('mouseup', () => { if (dragging) { dragging = false; wrap.style.cursor = 'grab'; } });
+  });
+})();
 
 async function highlightInEda(showPopup = true) {
   if (!appState.loaded) return;
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   const des = appState.highlightFaults.length ? appState.highlightFaults : (step.target_designators || []);
   const lbl = document.getElementById('lbl-eda-sync');
-  lbl.textContent = '⏳ 正在向嘉立创EDA发送高亮定位...';
-  const res = await apiPost('/api/eda/highlight', {
-    designators: des,
-    red_probe: step.red_probe || null,
-    black_probe: step.black_probe || null,
-  });
+  lbl.textContent = '⏳ 定位中...';
+  const res = await apiPost('/api/eda/highlight', { designators: des, red_probe: step.red_probe || null, black_probe: step.black_probe || null });
   if (res.ok && res.result && res.result.ok) {
-    const val = res.result.value || {};
-    const rp = val.redPin ? `红表笔 ${val.redPin.designator} 第${val.redPin.padNumber}脚(${val.redPin.net})` : (des.join(', '));
-    const bp = val.blackPin ? ` ｜ 黑表笔 ${val.blackPin.designator} 第${val.blackPin.padNumber}脚(${val.blackPin.net})` : '';
-    lbl.textContent = `✅ 原版EDA已精准锁定焊盘：${rp}${bp}`;
-    if (showPopup && !val.matchedCount) {
-      alert('原版EDA中未匹配到位号：' + des.join(', ') + '（请确认原版EDA打开的是同一个工程）');
-    }
+    const v = res.result.value || {};
+    lbl.textContent = v.redPin ? `✅ 已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
   } else {
-    const msg = ((res.result && res.result.reason) || res.error || '当前处于离线模式');
-    lbl.textContent = '⚠️ ' + msg;
-    if (showPopup) alert('嘉立创EDA联动提示：' + msg);
+    const msg = (res.result && res.result.reason) || res.error || '离线';
+    lbl.textContent = '📌 本地图高亮';
+    if (showPopup) alert(msg);
   }
 }
 
-// Mouse wheel zoom & drag pan for PCB SVG
-(function bindPcbZoomPan() {
-  let dragging = false, lastX = 0, lastY = 0;
-  window.addEventListener('DOMContentLoaded', () => {
-    const wrap = document.getElementById('pcb-wrap');
-    if (!wrap) return;
-    wrap.addEventListener('wheel', (e) => {
-      if (!appState.loaded) return;
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.18 : 0.85;
-      appState.zoom = Math.max(0.6, Math.min(12.0, appState.zoom * factor));
-      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
-    }, { passive: false });
-    wrap.addEventListener('mousedown', (e) => {
-      dragging = true; lastX = e.clientX; lastY = e.clientY;
-      wrap.style.cursor = 'grabbing';
-    });
-    window.addEventListener('mousemove', (e) => {
-      if (!dragging || !appState.loaded) return;
-      const dx = (e.clientX - lastX) / appState.zoom;
-      const dy = (e.clientY - lastY) / appState.zoom;
-      lastX = e.clientX; lastY = e.clientY;
-      appState.panX += dx; appState.panY += dy;
-      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
-    });
-    window.addEventListener('mouseup', () => {
-      if (dragging) { dragging = false; wrap.style.cursor = 'grab'; }
-    });
-  });
-})();
-
-let dmmPollInFlight = false;
-
+// --- Live UT61E+ Streaming ---
+let dmmInFlight = false;
 async function pollLiveLcdTick() {
-  if (dmmPollInFlight) return;
-  dmmPollInFlight = true;
+  if (dmmInFlight) return;
+  dmmInFlight = true;
   try {
     const res = await apiGet('/api/hil/ut61e/poll');
-    if (!res.ok || !res.connected || !res.reading) {
-      if (!res.connected) {
-        document.getElementById('lcd-mode').textContent = 'DISCONNECTED';
-        document.getElementById('lcd-sub').textContent = res.message || '未检测到 UT61E+';
-      }
-      return;
-    }
+    if (!res.ok || !res.connected || !res.reading) return;
     const r = res.reading;
     const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    document.getElementById('lcd-inst').textContent = `${r.instrument}  ● LIVE ${now}`;
-    document.getElementById('lcd-mode').textContent = `${r.mode} · ${r.range_label || ''}`;
+    document.getElementById('lcd-inst').textContent = `UT61E+ ● ${now}`;
+    document.getElementById('lcd-mode').textContent = `${r.mode} ${r.range_label || ''}`;
     const valEl = document.getElementById('lcd-val');
     valEl.textContent = r.overload ? `OL ${r.unit}` : `${r.display_raw} ${r.unit}`;
 
-    // Real-time non-intrusive live check against active step
-    if (appState.loaded && appState.loaded.plan && appState.loaded.plan.steps.length) {
+    if (appState.loaded && appState.loaded.plan.steps.length) {
       const step = appState.loaded.plan.steps[appState.selectedStepIdx];
       const exp = step.expected || {};
       const v = r.value;
       if (exp.metric === 'dc_voltage_v' && (r.mode === 'DCV' || r.mode === 'DCmV') && v !== null) {
         const volts = r.mode === 'DCmV' ? v / 1000.0 : v;
-        const nom = exp.nominal;
-        if (nom !== undefined && nom > 0.5 && volts < -0.3) {
+        if (exp.nominal !== undefined && exp.nominal > 0.5 && volts < -0.3) {
           valEl.className = 'lcd-val danger';
-          document.getElementById('lcd-sub').textContent = `⚠️ 实时防接反告警！预期 +${nom}V，当前 ${volts.toFixed(3)}V`;
+          document.getElementById('lcd-sub').textContent = `⚠️ 防接反告警！预期 +${exp.nominal}V`;
           return;
         }
         if (exp.min !== undefined && exp.max !== undefined && volts >= exp.min && volts <= exp.max) {
           valEl.className = 'lcd-val';
-          document.getElementById('lcd-sub').textContent = `✅ 实时命中预期范围 (${exp.min}V ~ ${exp.max}V)，可点击「锁定当前读数判定」记录通过`;
+          document.getElementById('lcd-sub').textContent = `✅ 实时达标 (${exp.min}~${exp.max}V)`;
           return;
         }
         valEl.className = 'lcd-val';
-        document.getElementById('lcd-sub').textContent = Math.abs(volts) < 0.05
-          ? `表笔待测中（目标：${step.red_probe ? step.red_probe.designator + '.' + (step.red_probe.pad || '1') : ''} 预期 ${nom ?? ''}V）`
-          : `实时测得 ${volts.toFixed(3)}V（目标 ${nom ?? ''}V）`;
+        document.getElementById('lcd-sub').textContent = `目标 ${exp.nominal ?? '-'}V · 实时监测中`;
         return;
       }
       if (exp.metric === 'resistance_ohm' && (r.mode === 'OHM' || r.mode === 'CONT')) {
         const ohms = r.overload ? 999999 : (r.unit.startsWith('M') ? v * 1e6 : (r.unit.startsWith('k') ? v * 1e3 : v));
         if (!r.overload && ohms < (exp.min || 20)) {
           valEl.className = 'lcd-val danger';
-          document.getElementById('lcd-sub').textContent = `⚠️ 实时短路告警！对地仅 ${r.display_raw} ${r.unit}，切勿上电！`;
+          document.getElementById('lcd-sub').textContent = `⚠️ 短路告警！切勿上电`;
           return;
         }
         valEl.className = 'lcd-val';
-        document.getElementById('lcd-sub').textContent = `✅ 冷测阻值安全（${r.overload ? 'OL 高阻' : (r.display_raw + ' ' + r.unit)}）`;
+        document.getElementById('lcd-sub').textContent = `✅ 冷测阻值安全`;
         return;
       }
     }
     valEl.className = 'lcd-val';
-    document.getElementById('lcd-sub').textContent = `实时流采数中（${r.mode} ${r.range_label || ''}）`;
-  } catch (e) {
-    // ignore transient poll error
-  } finally {
-    dmmPollInFlight = false;
-  }
-}
-
-async function measureLiveDmm(explicitJudge = true) {
-  if (!appState.loaded) { alert('请先加载工程'); return; }
-  const step = appState.loaded.plan.steps[appState.selectedStepIdx];
-  const res = await apiPost('/api/hil/evaluate', {
-    step_id: step.step_id,
-    expected: step.expected,
-    mode: 'live',
-  });
-  if (!res.ok) {
-    document.getElementById('lcd-sub').textContent = res.error;
-    return;
-  }
-  showHilCheck(res.check);
-  if (explicitJudge && !res.check.passed && ['reverse_polarity', 'short_circuit', 'under_voltage', 'over_voltage'].includes(res.check.verdict)) {
-    await runDiagnosis(res.check.verdict, step.net_name, step.target_designators[0], res.check.measured);
-  }
+    document.getElementById('lcd-sub').textContent = `实时采集 (${r.mode})`;
+  } finally { dmmInFlight = false; }
 }
 
 function toggleAutoPoll() {
   const on = document.getElementById('chk-auto-poll').checked;
   if (appState.autoPollTimer) { clearInterval(appState.autoPollTimer); appState.autoPollTimer = null; }
-  if (on) {
-    pollLiveLcdTick();
-    appState.autoPollTimer = setInterval(pollLiveLcdTick, 400);
+  if (on) { pollLiveLcdTick(); appState.autoPollTimer = setInterval(pollLiveLcdTick, 400); }
+}
+
+async function measureLiveDmm(explicitJudge = true) {
+  if (!appState.loaded) { alert('请先加载工程'); return; }
+  const step = appState.loaded.plan.steps[appState.selectedStepIdx];
+  const res = await apiPost('/api/hil/evaluate', { step_id: step.step_id, expected: step.expected, mode: 'live' });
+  if (!res.ok) { document.getElementById('lcd-sub').textContent = res.error; return; }
+  showHilCheck(res.check);
+  if (explicitJudge && !res.check.passed && ['reverse_polarity', 'short_circuit', 'under_voltage', 'over_voltage'].includes(res.check.verdict)) {
+    await runDiagnosis(res.check.verdict, step.net_name, step.target_designators[0], res.check.measured);
   }
 }
 
@@ -1322,136 +1206,102 @@ async function simulateScenario(kind) {
   if (!appState.loaded) { alert('请先加载工程'); return; }
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   let payload = { step_id: step.step_id, expected: step.expected, mode: 'manual' };
-
   if (kind === 'normal') {
-    if (step.expected.metric === 'resistance_ohm') {
-      payload.dmm_mode = 'OHM'; payload.value = 1.85; payload.unit = 'kΩ';
-    } else if (step.expected.metric === 'ripple_vpp_mv') {
-      const fx = (appState.loaded.replay_fixtures || []).find(f => f.scenario.includes('normal'));
-      if (fx) { payload = { step_id: step.step_id, expected: step.expected, mode: 'replay', fixture_path: fx.path }; }
-      else { payload.dmm_mode = 'DCV'; payload.value = step.expected.nominal_v || 3.3; payload.unit = 'V'; }
-    } else {
-      payload.dmm_mode = 'DCV'; payload.value = step.expected.nominal || 3.31; payload.unit = 'V';
-    }
+    if (step.expected.metric === 'resistance_ohm') { payload.dmm_mode = 'OHM'; payload.value = 1.85; payload.unit = 'kΩ'; }
+    else { payload.dmm_mode = 'DCV'; payload.value = step.expected.nominal || 3.31; payload.unit = 'V'; }
   } else if (kind === 'reverse') {
-    const nom = step.expected.nominal || 3.3;
+    const nom = Math.abs(step.expected.nominal || 3.3);
     payload.expected = { metric: 'dc_voltage_v', nominal: nom, min: nom * 0.94, max: nom * 1.06, unit: 'V' };
-    payload.dmm_mode = 'DCV'; payload.value = -Math.abs(nom); payload.unit = 'V';
+    payload.dmm_mode = 'DCV'; payload.value = -nom; payload.unit = 'V';
   } else if (kind === 'short') {
     payload.expected = { metric: 'resistance_ohm', min: 20.0, unit: 'Ω' };
     payload.dmm_mode = 'OHM'; payload.value = 1.4; payload.unit = 'Ω';
   } else if (kind === 'ripple') {
     const fx = (appState.loaded.replay_fixtures || []).find(f => f.scenario.includes('ripple'));
-    if (fx) {
-      payload = { step_id: step.step_id, expected: { metric: 'ripple_vpp_mv', max: 30.0, unit: 'mV' }, mode: 'replay', fixture_path: fx.path };
-    } else {
-      await runDiagnosis('ripple_excessive', step.net_name, step.target_designators[0]);
-      return;
-    }
+    if (fx) payload = { step_id: step.step_id, expected: { metric: 'ripple_vpp_mv', max: 30.0, unit: 'mV' }, mode: 'replay', fixture_path: fx.path };
+    else { await runDiagnosis('ripple_excessive', step.net_name, step.target_designators[0]); return; }
   }
-
   const res = await apiPost('/api/hil/evaluate', payload);
   if (res.ok) {
     showHilCheck(res.check);
-    if (!res.check.passed && ['reverse_polarity', 'short_circuit', 'ripple_excessive', 'under_voltage', 'over_voltage'].includes(res.check.verdict)) {
-      await runDiagnosis(res.check.verdict, step.net_name, step.target_designators[0], res.check.measured);
-    }
+    if (!res.check.passed) await runDiagnosis(res.check.verdict, step.net_name, step.target_designators[0], res.check.measured);
   }
 }
 
 function showHilCheck(chk) {
   const m = chk.measured || {};
-  document.getElementById('lcd-inst').textContent = m.instrument || 'Instrument';
-  document.getElementById('lcd-mode').textContent = m.mode || m.channel || 'MEAS';
   const valEl = document.getElementById('lcd-val');
-  if (m.vpp_mv !== undefined && m.vpp_mv !== null) {
-    valEl.textContent = `Vpp ${m.vpp_mv} mV`;
-  } else {
-    valEl.textContent = `${m.display_raw ?? m.value ?? '--'} ${m.unit || ''}`;
-  }
+  valEl.textContent = (m.vpp_mv != null) ? `Vpp ${m.vpp_mv}mV` : `${m.display_raw ?? m.value ?? '--'} ${m.unit || ''}`;
   valEl.className = 'lcd-val' + (chk.passed ? '' : ' danger');
   document.getElementById('lcd-sub').textContent = chk.headline;
-
   appState.stepStatuses[chk.step_id] = chk.passed ? 'pass' : 'fail';
   renderStepsList();
 
   const cls = chk.passed ? 'pass' : (chk.severity === 'critical' ? 'critical' : 'warning');
   const acts = (chk.next_actions || []).map(a => `<li>${a}</li>`).join('');
-  document.getElementById('hil-verdict-box').innerHTML = `
-    <div class="verdict ${cls}">
-      <h4>${chk.headline}</h4>
-      <div>${chk.detail}</div>
-      ${acts ? `<ul>${acts}</ul>` : ''}
-    </div>
-  `;
+  document.getElementById('hil-verdict-box').innerHTML = `<div class="verdict ${cls}"><h4>${chk.headline}</h4>${acts ? `<ul>${acts}</ul>` : ''}</div>`;
 }
 
+// --- Smart Collapsible MCU Panel ---
 function stopBlink() {
   if (appState.blinkTimer) { clearInterval(appState.blinkTimer); appState.blinkTimer = null; }
   const led = document.getElementById('virtual-led');
-  led.className = 'virtual-led';
+  if (led) led.className = 'virtual-led';
+}
+
+function updateMcuPanelState() {
+  stopBlink();
+  const d = appState.loaded;
+  if (!d) return;
+  const mcus = d.summary.mcus || [];
+  const leds = d.summary.leds || [];
+  const mcuLeds = leds.filter(l => l.control_type === 'mcu_gpio');
+  const badge = document.getElementById('mcu-transport');
+  const noMcuBar = document.getElementById('mcu-nomcu-bar');
+  const activeBody = document.getElementById('mcu-active-body');
+
+  if (mcus.length === 0) {
+    badge.textContent = '无 MCU'; badge.className = 'tag cold';
+    noMcuBar.style.display = 'block'; activeBody.style.display = 'none';
+    noMcuBar.textContent = leds.length
+      ? `纯硬件板（含电源灯 ${leds.map(l => l.led_designator).join(', ')}），无单片机，已自动折叠控灯区。`
+      : '纯电源/模拟电路板（未检测到单片机），已自动折叠控灯区。';
+  } else if (mcuLeds.length === 0) {
+    badge.textContent = `${mcus[0].family.toUpperCase()} 无受控LED`; badge.className = 'tag cold';
+    noMcuBar.style.display = 'block'; activeBody.style.display = 'none';
+    noMcuBar.textContent = `已识别主控 ${mcus[0].designator} (${mcus[0].part})，网表中无 GPIO 驱动 LED。`;
+  } else {
+    const m = mcus[0], l = mcuLeds[0];
+    badge.textContent = `${m.family.toUpperCase()} · ${l.mcu_pin_name}`; badge.className = 'tag pass';
+    noMcuBar.style.display = 'none'; activeBody.style.display = 'block';
+    document.getElementById('led-status-title').textContent = `${m.designator} → ${l.led_designator} (${l.mcu_pin_name})`;
+    document.getElementById('led-status-sub').textContent = `${l.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击启动同步闪烁`;
+    document.getElementById('mcu-wire-cmd').textContent = `READY: ${m.family.toUpperCase()} ${l.mcu_pin_name}`;
+  }
 }
 
 async function triggerMcuBlink(mode) {
-  if (!appState.loaded) { alert('请先加载工程'); return; }
+  if (!appState.loaded) return;
   stopBlink();
-
-  const mcus = appState.loaded.summary.mcus || [];
-  if (mcus.length === 0) {
-    document.getElementById('mcu-transport').textContent = '无主控拦截';
-    document.getElementById('mcu-transport').className = 'badge fail';
-    document.getElementById('led-status-title').textContent = '❌ 无法控灯：未检测到单片机 / 控制芯片';
-    document.getElementById('led-status-sub').textContent =
-      `已通读工程「${appState.loaded.summary.project_name}」，全板共 ${appState.loaded.summary.component_count} 个器件，未发现 STM32 / ESP32 / CH32 等主控芯片。`;
-    document.getElementById('mcu-wire-cmd').textContent = 'BLOCKED: NO_MCU_DETECTED (已拦截无效 SWD/UART 控灯指令)';
-    return;
-  }
-
   const mcuStep = appState.loaded.plan.steps.find(s => s.mcu_action);
-  if (!mcuStep || !mcuStep.mcu_action) {
-    const m = mcus[0];
-    document.getElementById('mcu-transport').textContent = '无受控LED';
-    document.getElementById('mcu-transport').className = 'badge fail';
-    document.getElementById('led-status-title').textContent = `⚠️ 已识别 ${m.part}，但网表中无 GPIO 驱动的 LED`;
-    document.getElementById('led-status-sub').textContent = '未在网表中追踪到连接该 MCU GPIO 的指示灯，已阻止盲目输出电平。';
-    document.getElementById('mcu-wire-cmd').textContent = 'BLOCKED: NO_MCU_LED_FOUND';
-    return;
-  }
-
+  if (!mcuStep || !mcuStep.mcu_action) return;
   const act = mcuStep.mcu_action;
   const color = (mcuStep.expected && mcuStep.expected.led_color) || 'green';
-
   const res = await apiPost('/api/mcu/control', {
-    family: act.family,
-    pin_name: act.pin_name,
-    mode: mode,
-    freq_hz: act.freq_hz || 1.0,
-    active_level: act.active_level || 'low',
-    port: appState.esp32Port,
-    led_color: color,
+    family: act.family, pin_name: act.pin_name, mode, freq_hz: act.freq_hz || 1.0,
+    active_level: act.active_level || 'low', port: appState.esp32Port, led_color: color,
   });
-  if (!res.ok) {
-    document.getElementById('mcu-transport').textContent = res.code || '已拦截';
-    document.getElementById('mcu-transport').className = 'badge fail';
-    document.getElementById('led-status-title').textContent = '❌ ' + (res.error || '烧录口控灯被拦截');
-    return;
-  }
+  if (!res.ok) { alert(res.error || '控灯被拦截'); return; }
   const r = res.result;
   document.getElementById('mcu-transport').textContent = r.transport;
-  document.getElementById('mcu-transport').className = 'badge pass';
   document.getElementById('mcu-wire-cmd').textContent = r.wire_command;
-  document.getElementById('led-status-sub').textContent = r.message;
-
   const ledEl = document.getElementById('virtual-led');
   if (mode === 'blink') {
-    document.getElementById('led-status-title').textContent = `预期动画运行中：${r.pin_name} @ ${r.freq_hz}Hz 闪烁`;
+    document.getElementById('led-status-title').textContent = `${r.pin_name} @ ${r.freq_hz}Hz 闪烁中`;
     let on = false;
-    appState.blinkTimer = setInterval(() => {
-      on = !on;
-      ledEl.className = 'virtual-led' + (on ? (' on ' + color) : '');
-    }, Math.max(150, Math.round(500 / (r.freq_hz || 1.0))));
+    appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, 500);
   } else {
-    document.getElementById('led-status-title').textContent = '预期动画已停止（灭）';
+    document.getElementById('led-status-title').textContent = '已停止';
   }
 }
 
@@ -1459,11 +1309,8 @@ function confirmVisualMatch() {
   if (!appState.loaded) return;
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   appState.stepStatuses[step.step_id] = 'pass';
-  appState.highlightFaults = [];
   renderStepsList();
-  renderPcbSvg(step);
   document.getElementById('diag-card').style.display = 'none';
-  alert('✅ 已记录：实物表现与预期动画完全一致，调试通过！');
 }
 
 async function reportVisualMismatch(symptom) {
@@ -1475,117 +1322,82 @@ async function reportVisualMismatch(symptom) {
 }
 
 async function runDiagnosis(symptom, targetNet, targetDes, measured) {
-  const vendor = document.getElementById('active-vendor-select').value || 'offline';
   const res = await apiPost('/api/diagnose', {
-    symptom,
-    target_net: targetNet,
-    target_designator: targetDes,
-    measured,
-    vendor_id: vendor,
+    symptom, target_net: targetNet, target_designator: targetDes, measured,
+    vendor_id: document.getElementById('active-vendor-select').value || null,
   });
   if (!res.ok) return;
   const d = res.diagnosis;
   appState.highlightFaults = d.highlight_designators || [];
   renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
-  document.getElementById('lbl-hl').textContent = appState.highlightFaults.join(', ') || '无';
-
-  document.getElementById('diag-card').style.display = 'block';
-  document.getElementById('diag-engine').textContent = d.engine + (d.model_used ? (' · ' + d.model_used) : '');
-
-  const causesHtml = (d.root_cause_candidates || []).map(c =>
-    `<li><strong>${c.cause}</strong>（可能性 ${c.probability_pct}%）— <span style="color:var(--muted);">${c.reason}</span></li>`
-  ).join('');
-  const checksHtml = (d.probe_checklist || []).map(c =>
-    `<tr><td>#${c.step}</td><td>${c.probe_point}</td><td style="color:#86efac;">${c.expected_hint}</td><td style="color:#fca5a5;">${c.if_abnormal}</td></tr>`
-  ).join('');
-
-  document.getElementById('diag-content').innerHTML = `
-    <div class="verdict critical" style="margin-top:0;margin-bottom:10px;">
-      <h4>${d.title}</h4>
-      <ul>${causesHtml}</ul>
-    </div>
-    <table>
-      <thead><tr><th>步</th><th>万用表测量引导点</th><th>正常预期</th><th>若异常则说明</th></tr></thead>
-      <tbody>${checksHtml}</tbody>
-    </table>
-  `;
-}
-
-function renderBomTab() {
-  const d = appState.loaded;
-  const bv = d.bom_verify;
-  document.getElementById('bom-summary-badge').textContent =
-    `风险 ${bv.summary.risk_count} · 提醒 ${bv.summary.warning_count} · 正常 ${bv.summary.ok_count}`;
-
-  const list = document.getElementById('bom-checks-list');
-  list.innerHTML = bv.checks.map(c => {
-    const cls = c.status === 'risk' ? 'critical' : (c.status === 'warning' ? 'warning' : 'pass');
-    return `
-      <div class="verdict ${cls}" style="margin-top:0;margin-bottom:8px;">
-        <h4>[${c.category}] ${c.designator} · ${c.part}</h4>
-        <div>${c.message}</div>
-        ${c.recommendation ? `<div style="color:#93c5fd;margin-top:3px;">建议：${c.recommendation}</div>` : ''}
-      </div>
-    `;
-  }).join('') || '<div style="font-size:12px;color:var(--muted);">暂无设计风险项。</div>';
-
-  const tbody = document.getElementById('bom-table-body');
-  tbody.innerHTML = d.components.map(c => `
-    <tr>
-      <td><strong>${c.designator}</strong></td>
-      <td>${c.mpn || c.value || '-'}</td>
-      <td>${c.footprint || '-'}</td>
-      <td><code>${c.lcsc || '-'}</code></td>
-      <td><button class="btn" onclick="quickSub('${(c.mpn || c.value || '').replace(/'/g, '')}')">找平替</button></td>
-    </tr>
-  `).join('');
-}
-
-function quickSub(part) {
-  document.getElementById('sub-query').value = part;
-  searchSubstitutes();
-}
-
-async function searchSubstitutes() {
-  const query = document.getElementById('sub-query').value.trim();
-  if (!query) return;
-  const pinCompat = document.getElementById('sub-pin-compat').checked;
-  const res = await apiPost('/api/bom/substitute', { query, pin_compatible: pinCompat });
-  if (!res.ok) return;
-
-  const box = document.getElementById('sub-results');
-  if (!res.candidates.length) {
-    box.innerHTML = `<div class="verdict warning"><h4>未找到满足全部硬约束的平替料号</h4><div>已自动拦截 ${res.rejected.length} 颗封装或耐压不兼容的器件（可取消「强制 Pin-to-Pin」查看改版候选）。</div></div>`;
-    return;
+  const hlWrap = document.getElementById('lbl-hl-wrap');
+  if (appState.highlightFaults.length) {
+    hlWrap.style.display = 'inline-block';
+    document.getElementById('lbl-hl').textContent = appState.highlightFaults.join(', ');
   }
-
-  box.innerHTML = res.candidates.map(c => {
-    const chkHtml = c.constraint_checks.map(k => `<span class="badge ${k.passed ? 'pass' : 'fail'}" style="margin-right:4px;">${k.passed ? '✓' : '✗'} ${k.rule}</span>`).join('');
-    return `
-      <div class="verdict pass" style="margin-top:0;margin-bottom:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <h4>${c.mpn} <code style="color:#38bdf8;">${c.lcsc_part}</code> ${c.jlcpcb_basic ? '<span class="badge pass">立创基础库</span>' : ''}</h4>
-          <strong style="color:#4ade80;">匹配分 ${c.score}</strong>
-        </div>
-        <div style="font-size:12px;color:var(--muted);margin:4px 0;">
-          厂商：${c.manufacturer} ｜ 封装：${c.package} ｜ 现货：${c.stock_qty.toLocaleString()} 片 ｜ 参考单价：¥${c.unit_price_cny}
-        </div>
-        <div style="margin:6px 0;">${chkHtml}</div>
-        <div style="font-size:12px;">${c.notes}</div>
-      </div>
-    `;
-  }).join('');
+  document.getElementById('diag-card').style.display = 'block';
+  document.getElementById('diag-engine').textContent = d.model_used || d.engine;
+  const causes = (d.root_cause_candidates || []).map(c => `<li><strong>${c.cause}</strong> (${c.probability_pct}%)</li>`).join('');
+  document.getElementById('diag-content').innerHTML = `<div class="verdict critical" style="margin-top:0;"><h4>${d.title}</h4><ul>${causes}</ul></div>`;
 }
 
-// --- AI Hardware Copilot Chat & Deep Plan ---
-appState.chatHistory = [];
+// --- Rich Markdown + Inline Clickable Pin Renderer for Floating AI Copilot ---
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderAiMarkdownWithPins(text, locateTargets) {
+  const targetByKey = {};
+  (locateTargets || []).forEach((t, idx) => {
+    targetByKey[(t.designator + '.' + t.pad).toUpperCase()] = idx;
+    if (targetByKey[t.designator.toUpperCase()] === undefined) targetByKey[t.designator.toUpperCase()] = idx;
+  });
+
+  const lines = escapeHtml(text).split('\n');
+  let html = '';
+  let inList = false;
+
+  lines.forEach(raw => {
+    let line = raw.trim();
+    if (!line) { if (inList) { html += '</ul>'; inList = false; } return; }
+    // Bold & inline code
+    line = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    line = line.replace(/`([^`]+)`/g, (m, inner) => {
+      const k = inner.trim().toUpperCase();
+      if (targetByKey[k] !== undefined) {
+        return `<span class="inline-pin" data-tidx="${targetByKey[k]}">📍${inner}</span>`;
+      }
+      return `<code style="background:#0a1324;padding:1px 4px;border-radius:4px;color:#7dd3fc;">${inner}</code>`;
+    });
+    // Also link bare Pin Refs like C159.2 / U7.3
+    line = line.replace(/\b([A-Z]{1,4}\d{1,4}\.\d{1,3})\b/g, (m, ref) => {
+      const k = ref.toUpperCase();
+      if (targetByKey[k] !== undefined) return `<span class="inline-pin" data-tidx="${targetByKey[k]}">📍${ref}</span>`;
+      return m;
+    });
+
+    if (line.startsWith('### ') || line.startsWith('## ')) {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<h4>${line.replace(/^#+\s*/, '')}</h4>`;
+    } else if (/^[-•*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${line.replace(/^([-•*]|\d+\.)\s+/, '')}</li>`;
+    } else {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<div style="margin-bottom:4px;">${line}</div>`;
+    }
+  });
+  if (inList) html += '</ul>';
+  return html;
+}
 
 function clearCopilotChat() {
   appState.chatHistory = [];
-  document.getElementById('chat-box').innerHTML = '<div class="chat-msg ai">对话已清空，随时针对当前电路板继续提问！</div>';
+  document.getElementById('chat-box').innerHTML = '<div class="msg ai">对话已清空，随时继续提问！</div>';
 }
 
 function sendQuickPrompt(text) {
+  toggleAiFloat(true);
   document.getElementById('chat-input').value = text;
   sendCopilotMessage();
 }
@@ -1593,13 +1405,15 @@ function sendQuickPrompt(text) {
 function appendChatBubble(role, text, locateTargets = [], metaText = '') {
   const box = document.getElementById('chat-box');
   const div = document.createElement('div');
-  div.className = 'chat-msg ' + (role === 'user' ? 'user' : 'ai');
-  div.textContent = text;
-  if (metaText) {
-    const meta = document.createElement('div');
-    meta.style.cssText = 'font-size:10px;color:#64748b;margin-top:4px;';
-    meta.textContent = metaText;
-    div.appendChild(meta);
+  div.className = 'msg ' + (role === 'user' ? 'user' : 'ai');
+  if (role === 'user') {
+    div.textContent = text;
+  } else {
+    div.innerHTML = renderAiMarkdownWithPins(text, locateTargets);
+    div.querySelectorAll('.inline-pin').forEach(el => {
+      const t = locateTargets[Number(el.dataset.tidx)];
+      if (t) el.onclick = () => locateTargetFromChat(t);
+    });
   }
   if (locateTargets && locateTargets.length) {
     const chips = document.createElement('div');
@@ -1607,11 +1421,17 @@ function appendChatBubble(role, text, locateTargets = [], metaText = '') {
     locateTargets.forEach(t => {
       const btn = document.createElement('button');
       btn.className = 'pin-chip';
-      btn.textContent = '📍 定位 ' + t.label;
+      btn.textContent = '📍 ' + t.label;
       btn.onclick = () => locateTargetFromChat(t);
       chips.appendChild(btn);
     });
     div.appendChild(chips);
+  }
+  if (metaText) {
+    const meta = document.createElement('div');
+    meta.style.cssText = 'font-size:10px;color:#64748b;margin-top:6px;';
+    meta.textContent = metaText;
+    div.appendChild(meta);
   }
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
@@ -1620,26 +1440,12 @@ function appendChatBubble(role, text, locateTargets = [], metaText = '') {
 async function locateTargetFromChat(target) {
   if (!appState.loaded) return;
   appState.highlightFaults = [target.designator];
-  const pseudoStep = {
-    target_designators: [target.designator],
-    red_probe: target.red_probe,
-    black_probe: target.black_probe,
-  };
-  renderPcbSvg(pseudoStep);
+  renderPcbSvg({ target_designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe });
   document.getElementById('lbl-red').textContent = `${target.designator}.${target.pad} (${target.net || '测点'})`;
-  document.getElementById('lbl-hl').textContent = target.designator;
-  const lbl = document.getElementById('lbl-eda-sync');
-  lbl.textContent = `⏳ 正在原版EDA定位 ${target.label}...`;
-  const res = await apiPost('/api/eda/highlight', {
-    designators: [target.designator],
-    red_probe: target.red_probe,
-    black_probe: target.black_probe,
-  });
-  if (res.ok && res.result && res.result.ok) {
-    lbl.textContent = `✅ AI 副驾已联动原版EDA精准锁定：${target.label}`;
-  } else {
-    lbl.textContent = `📌 已在左侧PCB视图高亮 ${target.label}`;
-  }
+  document.getElementById('lbl-eda-sync').textContent = `⏳ 定位 ${target.designator}.${target.pad}...`;
+  const res = await apiPost('/api/eda/highlight', { designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe });
+  document.getElementById('lbl-eda-sync').textContent = (res.ok && res.result && res.result.ok)
+    ? `✅ 已锁 ${target.designator}.${target.pad}` : `📌 已标 ${target.designator}.${target.pad}`;
 }
 
 async function sendCopilotMessage() {
@@ -1649,71 +1455,78 @@ async function sendCopilotMessage() {
   if (!appState.loaded) { alert('请先同步或加载一块电路板工程'); return; }
   input.value = '';
   appendChatBubble('user', q);
-
   const btn = document.getElementById('btn-chat-send');
-  btn.disabled = true;
-  btn.textContent = '思考中...';
+  btn.disabled = true; btn.textContent = '...';
   try {
     const activeStep = appState.loaded.plan.steps[appState.selectedStepIdx] || null;
     const res = await apiPost('/api/ai/chat', {
-      question: q,
-      history: appState.chatHistory,
-      active_step: activeStep,
+      question: q, history: appState.chatHistory, active_step: activeStep,
       vendor_id: document.getElementById('active-vendor-select').value || null,
     });
-    if (!res.ok) {
-      appendChatBubble('ai', '❌ 调用失败：' + (res.error || '请检查 API Key 或网络'));
-      return;
-    }
+    if (!res.ok) { appendChatBubble('ai', '❌ ' + (res.error || '调用失败')); return; }
     appState.chatHistory.push({ role: 'user', content: q }, { role: 'assistant', content: res.reply });
-    const meta = `引擎: ${res.engine} (${res.model}) · ${res.latency_ms}ms` + (res.locate_targets?.length ? ` · 已自动提取 ${res.locate_targets.length} 个可定位焊盘` : '');
-    appendChatBubble('ai', res.reply, res.locate_targets || [], meta);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '发送';
-  }
+    appendChatBubble('ai', res.reply, res.locate_targets || [], `${res.model} · ${res.latency_ms}ms`);
+  } finally { btn.disabled = false; btn.textContent = '发送'; }
 }
 
 async function runAiDeepPlan() {
   if (!appState.loaded) { alert('请先加载或同步一块电路板工程'); return; }
   const btn = document.getElementById('btn-ai-plan');
-  const oldTxt = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '⏳ DeepSeek 正在深度解读电路原理并生成专业测点...';
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ AI 深度分析中...';
   try {
-    const res = await apiPost('/api/ai/plan', {
-      vendor_id: document.getElementById('active-vendor-select').value || null,
-    });
-    if (!res.ok) {
-      alert('AI 深度规划提示：' + (res.error || '请先在「🤖 多模型 AI 引擎」配置 DeepSeek API Key 并设为默认'));
-      return;
-    }
+    const res = await apiPost('/api/ai/plan', { vendor_id: document.getElementById('active-vendor-select').value || null });
+    if (!res.ok) { alert(res.error || '请先配置 DeepSeek Key'); return; }
     appState.loaded.plan = res.plan;
-    appState.selectedStepIdx = 0;
-    appState.stepStatuses = {};
-    document.getElementById('proj-summary').textContent = res.board_overview || res.plan.summary;
-
+    appState.selectedStepIdx = 0; appState.stepStatuses = {};
     const blocksBox = document.getElementById('ai-blocks-box');
     if (res.functional_blocks && res.functional_blocks.length) {
       blocksBox.style.display = 'block';
-      blocksBox.innerHTML = `<div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">🧠 ${res.model} 识别的电路功能分区 (${res.latency_ms}ms)</div>` +
-        res.functional_blocks.map(b => `<div>• <strong>${b.name}</strong> (${(b.components || []).slice(0, 6).join(', ')})：${b.role}</div>`).join('');
+      blocksBox.innerHTML = `<h4 style="color:#38bdf8;">🧠 电路功能分区 (${res.model})</h4>` +
+        res.functional_blocks.map(b => `<div style="font-size:11px;margin-top:2px;">• <strong>${b.name}</strong>：${b.role}</div>`).join('');
     }
-    renderStepsList();
-    selectStep(0, false);
-    appendChatBubble('ai', `✨ 已完成整板深度原理分析（${res.model}，耗时 ${res.latency_ms}ms），并生成 ${res.plan.steps.length} 个绑定真实精确焊盘坐标的专业调试步骤！\n\n${res.board_overview || ''}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = oldTxt;
-  }
+    renderStepsList(); selectStep(0, false);
+    toggleAiFloat(true);
+    appendChatBubble('ai', `✨ **已完成整板电路原理分析**（${res.model}，${res.latency_ms}ms），已生成 ${res.plan.steps.length} 个绑定真实焊盘的专业调试步骤：\n\n${res.board_overview || ''}`);
+  } finally { btn.disabled = false; btn.textContent = old; }
 }
 
-// Auto-init on launch: prefer syncing the user's live EasyEDA Pro project; never hijack with dummy cases
+// --- BOM & Substitutes ---
+function renderBomTab() {
+  const d = appState.loaded, bv = d.bom_verify;
+  document.getElementById('bom-summary-badge').textContent = `风险 ${bv.summary.risk_count} · 提醒 ${bv.summary.warning_count} · 正常 ${bv.summary.ok_count}`;
+  document.getElementById('bom-checks-list').innerHTML = bv.checks.map(c => {
+    const cls = c.status === 'risk' ? 'critical' : (c.status === 'warning' ? 'warning' : 'pass');
+    return `<div class="verdict ${cls}" style="margin-top:0;margin-bottom:6px;"><h4>[${c.category}] ${c.designator} · ${c.part}</h4><div>${c.message}</div></div>`;
+  }).join('') || '<div style="font-size:12px;color:var(--muted);">暂无风险项</div>';
+  document.getElementById('bom-table-body').innerHTML = d.components.map(c => `
+    <tr><td><strong>${c.designator}</strong></td><td>${c.mpn || c.value || '-'}</td><td>${c.footprint || '-'}</td><td><code>${c.lcsc || '-'}</code></td>
+    <td><button class="btn" onclick="quickSub('${(c.mpn || c.value || '').replace(/'/g, '')}')">找平替</button></td></tr>
+  `).join('');
+}
+function quickSub(p) { document.getElementById('sub-query').value = p; searchSubstitutes(); }
+async function searchSubstitutes() {
+  const q = document.getElementById('sub-query').value.trim();
+  if (!q) return;
+  const res = await apiPost('/api/bom/substitute', { query: q, pin_compatible: document.getElementById('sub-pin-compat').checked });
+  if (!res.ok) return;
+  const box = document.getElementById('sub-results');
+  if (!res.candidates.length) {
+    box.innerHTML = `<div class="verdict warning"><h4>无满足全部硬约束平替</h4><div>已拦截 ${res.rejected.length} 颗不兼容器件</div></div>`;
+    return;
+  }
+  box.innerHTML = res.candidates.map(c => `
+    <div class="verdict pass" style="margin-top:0;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;"><h4>${c.mpn} <code>${c.lcsc_part}</code> ${c.jlcpcb_basic ? '<span class="tag pass">基础库</span>' : ''}</h4><strong>${c.score}分</strong></div>
+      <div style="font-size:11px;color:var(--muted);margin:3px 0;">${c.manufacturer} ｜ ${c.package} ｜ 库存 ${c.stock_qty.toLocaleString()} ｜ ¥${c.unit_price_cny}</div>
+      <div style="font-size:12px;">${c.notes}</div>
+    </div>
+  `).join('');
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
   await refreshStatus();
-  if (appState.aliveEdaSessionId) {
-    await loadActiveEdaProject();
-  }
+  if (appState.aliveEdaSessionId) await loadActiveEdaProject();
   await searchSubstitutes();
 });
 </script>
