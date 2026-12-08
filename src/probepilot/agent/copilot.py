@@ -1,0 +1,376 @@
+"""AI Hardware Copilot: netlist-aware chat with clickable EDA pad links + AI circuit test-plan generation."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from probepilot.agent.keystore import resolve_vendor_credentials
+from probepilot.agent.providers import LlmProviderClient
+from probepilot.eda.models import BoardIR
+from probepilot.planner.testplan import DebugStep, DebugTestPlan, _find_nearest_gnd_probe, generate_debug_plan
+
+
+def build_compact_board_context(
+    ir: BoardIR,
+    active_step: dict[str, Any] | None = None,
+    latest_dmm: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compress a potentially 200+ part `BoardIR` into a clean <4KB engineering context for LLMs."""
+    active_ics: list[dict[str, Any]] = []
+    connectors_and_tps: list[dict[str, Any]] = []
+    passives_sample: list[dict[str, Any]] = []
+
+    for c in sorted(ir.components.values(), key=lambda x: x.designator):
+        du = c.designator.upper()
+        pad_nets = c.pcb.pad_nets if c.pcb else {}
+        compact = {
+            "des": c.designator,
+            "mpn": c.manufacturer_part or c.value or "",
+            "fp": c.footprint or "",
+            "pins": dict(list(pad_nets.items())[:12]),
+        }
+        if du.startswith(("U", "IC", "Q", "VR", "LED", "D", "T", "Y")):
+            active_ics.append(compact)
+        elif du.startswith(("J", "H", "P", "TP", "SW", "K")):
+            connectors_and_tps.append(compact)
+        elif len(passives_sample) < 35 and any(
+            n in {r.net_name for r in ir.power_rails} for n in pad_nets.values()
+        ):
+            passives_sample.append(compact)
+
+    topo = ir.topology
+    ctx: dict[str, Any] = {
+        "project_name": ir.project_name,
+        "board_type": topo.board_type if topo else "unknown",
+        "total_components": len(ir.components),
+        "total_nets": len(ir.nets),
+        "power_rails": [
+            {"net": r.net_name, "kind": r.kind, "nominal_v": r.nominal_voltage, "parts": r.connected_components[:8]}
+            for r in ir.power_rails[:16]
+        ],
+        "active_ics": active_ics[:35],
+        "connectors_and_tps": connectors_and_tps[:20],
+        "key_power_passives": passives_sample[:25],
+    }
+    if topo:
+        if topo.regulators:
+            ctx["regulators"] = [
+                {"des": r.designator, "part": r.part, "vin": r.vin_net, "vout": r.vout_net, "v": r.expected_vout}
+                for r in topo.regulators
+            ]
+        if topo.mcus:
+            ctx["mcus"] = [
+                {"des": m.designator, "part": m.part, "family": m.family, "leds": m.controlled_leds}
+                for m in topo.mcus
+            ]
+        if topo.leds:
+            ctx["leds"] = [
+                {"led": l.led_designator, "r": l.resistor_designator, "mcu": l.mcu_designator, "pin": l.mcu_pin_name, "active": l.active_level}
+                for l in topo.leds
+            ]
+    if active_step:
+        ctx["current_step"] = {
+            "step_id": active_step.get("step_id"),
+            "title": active_step.get("title"),
+            "net_name": active_step.get("net_name"),
+            "red_probe": active_step.get("red_probe"),
+            "black_probe": active_step.get("black_probe"),
+            "expected": active_step.get("expected"),
+        }
+    if latest_dmm:
+        ctx["live_multimeter"] = {
+            "instrument": latest_dmm.get("instrument"),
+            "mode": latest_dmm.get("mode"),
+            "value": latest_dmm.get("value"),
+            "unit": latest_dmm.get("unit"),
+            "display_raw": latest_dmm.get("display_raw"),
+            "range_label": latest_dmm.get("range_label"),
+        }
+    return ctx
+
+
+def extract_locate_targets(reply_text: str, ir: BoardIR) -> list[dict[str, Any]]:
+    """Extract real components & exact pin refs mentioned in AI reply so users can click to locate in EasyEDA Pro."""
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    gnd_nets = {r.net_name for r in ir.power_rails if r.kind == "ground"}
+    fallback_gnd = next((tp for tp in (ir.topology.test_points if ir.topology else []) if tp.role == "gnd"), None)
+    fb_blk = (
+        {"designator": fallback_gnd.designator, "pad": fallback_gnd.pad_number, "net": fallback_gnd.net_name, "x": fallback_gnd.x, "y": fallback_gnd.y}
+        if fallback_gnd
+        else None
+    )
+
+    # Pattern 1: explicit pin refs like C12.2, U8.4, U8-4, C12第2脚, U8 的 4 脚
+    pin_pat = re.compile(r"\b([A-Za-z]{1,4}\d{1,4})(?:\s*[.\-_]\s*(\d{1,3})|\s*(?:的)?第?\s*(\d{1,3})\s*(?:脚|引脚|焊盘))\b")
+    for m in pin_pat.finditer(reply_text):
+        des = m.group(1).upper()
+        pnum = m.group(2) or m.group(3)
+        comp = _lookup_component_ci(ir, des)
+        if not comp or not pnum:
+            continue
+        key = (comp.designator, pnum)
+        if key in seen:
+            continue
+        seen.add(key)
+        px, py = (comp.pcb.pad_coords.get(pnum, (comp.pcb.x, comp.pcb.y)) if comp.pcb else (comp.sch_x or 0.0, comp.sch_y or 0.0))
+        net = (comp.pcb.pad_nets.get(pnum) if comp.pcb else None) or ""
+        blk = _find_nearest_gnd_probe(ir, comp.designator, px, py, fb_blk)
+        found.append(
+            {
+                "label": f"{comp.designator}.{pnum}" + (f" ({net})" if net else ""),
+                "designator": comp.designator,
+                "pad": pnum,
+                "net": net,
+                "red_probe": {"designator": comp.designator, "pad": pnum, "net": net, "x": px, "y": py},
+                "black_probe": blk,
+            }
+        )
+
+    # Pattern 2: standalone designators like U8, C12, R23, LED1
+    des_pat = re.compile(r"\b([A-Za-z]{1,4}\d{1,4})\b")
+    for m in des_pat.finditer(reply_text):
+        des = m.group(1).upper()
+        comp = _lookup_component_ci(ir, des)
+        if not comp:
+            continue
+        if any(k[0] == comp.designator for k in seen):
+            continue
+        # Pick best non-GND pad if available
+        pad_nets = comp.pcb.pad_nets if comp.pcb else {}
+        chosen_pad = next((p for p, n in pad_nets.items() if n not in gnd_nets), next(iter(pad_nets), "1"))
+        net = pad_nets.get(chosen_pad, "")
+        px, py = (comp.pcb.pad_coords.get(chosen_pad, (comp.pcb.x, comp.pcb.y)) if comp.pcb else (comp.sch_x or 0.0, comp.sch_y or 0.0))
+        blk = _find_nearest_gnd_probe(ir, comp.designator, px, py, fb_blk)
+        seen.add((comp.designator, chosen_pad))
+        found.append(
+            {
+                "label": f"{comp.designator}" + (f".{chosen_pad} ({net})" if net else ""),
+                "designator": comp.designator,
+                "pad": chosen_pad,
+                "net": net,
+                "red_probe": {"designator": comp.designator, "pad": chosen_pad, "net": net, "x": px, "y": py},
+                "black_probe": blk,
+            }
+        )
+        if len(found) >= 8:
+            break
+
+    return found[:8]
+
+
+def _lookup_component_ci(ir: BoardIR, des_upper: str):
+    if des_upper in ir.components:
+        return ir.components[des_upper]
+    for k, v in ir.components.items():
+        if k.upper() == des_upper:
+            return v
+    return None
+
+
+_COPILOT_SYSTEM_PROMPT = """你是 ProbePilot（智测领航）的资深硬件调试 AI 副驾，正在协助硬件工程师实测一块真实的嘉立创EDA电路板。
+工作原则：
+1. 严格基于提供的【真实电路板上下文（器件、引脚网表、电源轨、当前步骤、万用表实时读数）】作答，严禁编造不存在的位号或引脚！
+2. 当建议用户用万用表/示波器测量或排查某个器件时，请使用标准的 `位号.脚号` 写法（例如 `C12.2`、`U8.4`、`R1.1`），界面会自动将其渲染为可点击的嘉立创EDA红圈定位按钮！
+3. 回答要像一线资深硬件老兵：精炼、直接、有条理，先给结论与安全提示，再给具体测点与预期值。
+"""
+
+
+def ask_hardware_copilot(
+    ir: BoardIR,
+    question: str,
+    history: list[dict[str, str]] | None = None,
+    active_step: dict[str, Any] | None = None,
+    latest_dmm: dict[str, Any] | None = None,
+    vendor_id: str | None = None,
+    workspace_root: Path | None = None,
+) -> dict[str, Any]:
+    """Chat with the configured LLM (e.g. DeepSeek) grounded on live PCB netlist + DMM data."""
+    vid, api_key, model, base_url = resolve_vendor_credentials(vendor_id, workspace_root)
+    ctx = build_compact_board_context(ir, active_step=active_step, latest_dmm=latest_dmm)
+
+    if vid == "offline" or (not api_key and vid != "ollama"):
+        # Helpful offline engineering response using real BoardIR
+        ic_list = ", ".join(f"{x['des']}({x['mpn']})" for x in ctx["active_ics"][:8] if x["mpn"]) or "无显著有源芯片"
+        rail_list = ", ".join(
+            f"{r['net']}({r['nominal_v']}V)" if r["nominal_v"] is not None else r["net"]
+            for r in ctx["power_rails"]
+            if r["kind"] == "power"
+        ) or "未识别电源轨"
+        dmm_str = (
+            f"当前万用表实时读数：{latest_dmm.get('mode')} {latest_dmm.get('display_raw')} {latest_dmm.get('unit')}"
+            if latest_dmm
+            else "当前万用表暂无实时读数"
+        )
+        reply = (
+            f"【离线本地引擎回复】（如需 DeepSeek 深度电路推理，请点击顶部「🤖 多模型 AI 引擎」填入 DeepSeek API Key 并设为默认）\n\n"
+            f"• 当前板卡：**{ir.project_name}**（共 {len(ir.components)} 个器件，{len(ir.nets)} 条网络）\n"
+            f"• 关键电源轨：{rail_list}\n"
+            f"• 核心芯片/有源器件：{ic_list}\n"
+            f"• {dmm_str}\n\n"
+            f"针对你的问题「{question}」：建议先对照左侧测试计划完成断电冷测与主供电轨核对，接入 DeepSeek 后即可对任意模拟/数字子电路做原理级深度答疑。"
+        )
+        return {
+            "ok": True,
+            "reply": reply,
+            "locate_targets": extract_locate_targets(reply, ir),
+            "engine": "offline_local",
+            "model": "deterministic",
+            "latency_ms": 2,
+        }
+
+    t0 = time.perf_counter()
+    client = LlmProviderClient(vendor_id=vid, api_key=api_key, model=model, base_url=base_url, timeout_sec=60.0)
+    ctx_block = "【当前真实电路板与仪表上下文 JSON】\n" + json.dumps(ctx, ensure_ascii=False)
+
+    msgs: list[dict[str, str]] = [{"role": "user", "content": ctx_block}, {"role": "assistant", "content": "已读取该电路板的真实器件、引脚网表与当前仪表状态，请提问。"}]
+    for turn in (history or [])[-6:]:
+        role = "assistant" if turn.get("role") == "assistant" else "user"
+        content = str(turn.get("content") or "").strip()
+        if content:
+            msgs.append({"role": role, "content": content})
+    msgs.append({"role": "user", "content": question})
+
+    reply = client.chat_text(_COPILOT_SYSTEM_PROMPT, msgs)
+    ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "ok": True,
+        "reply": reply,
+        "locate_targets": extract_locate_targets(reply, ir),
+        "engine": f"llm:{vid}",
+        "model": client.model,
+        "latency_ms": ms,
+    }
+
+
+_AI_PLAN_SYSTEM_PROMPT = """你是资深硬件测试架构师。根据提供的真实电路板网表 JSON，深入分析整块板子的电路原理、功能模块与上电调试风险，返回一个严格合法的 JSON 对象（不要 Markdown 代码块），字段格式如下：
+{
+  "board_overview": "2~3句中文电路原理总览（说明这是什么板子、核心信号流与供电架构）",
+  "functional_blocks": [
+    {"name": "模块名", "components": ["U1", "C1"], "role": "简明作用"}
+  ],
+  "steps": [
+    {
+      "phase": "cold_check|power_check|ripple_check|mcu_control|visual_verify",
+      "title": "步骤标题",
+      "instruction": "具体表笔操作说明（必须使用真实存在的位号和脚号）",
+      "red_designator": "真实存在的位号，例如 C12 或 U8",
+      "red_pad": "该器件上真实存在的脚号字符串，例如 2",
+      "net_name": "该脚对应的网络名",
+      "expected_voltage": 3.3,
+      "safety_tip": "一句话防烧板提示"
+    }
+  ]
+}
+注意：steps 生成 5~8 步，必须遵循先断电冷测防短路、再逐级上电测关键电源轨/基准源/运放偏置或 MCU 调试口的专业顺序；所有位号和脚号必须严格来自输入 JSON！
+"""
+
+
+def generate_ai_enhanced_plan(
+    ir: BoardIR,
+    vendor_id: str | None = None,
+    workspace_root: Path | None = None,
+) -> dict[str, Any]:
+    """Ask DeepSeek/LLM to deeply understand the circuit and produce a real-pad-grounded debug plan."""
+    vid, api_key, model, base_url = resolve_vendor_credentials(vendor_id, workspace_root)
+    if vid == "offline" or (not api_key and vid != "ollama"):
+        raise RuntimeError("请先在「🤖 多模型 AI 引擎」中填入 DeepSeek（或任意大模型）的 API Key 并设为默认，再使用 AI 深度电路分析。")
+
+    t0 = time.perf_counter()
+    client = LlmProviderClient(vendor_id=vid, api_key=api_key, model=model, base_url=base_url, timeout_sec=75.0)
+    ctx = build_compact_board_context(ir)
+    raw = client.chat_json(_AI_PLAN_SYSTEM_PROMPT, json.dumps(ctx, ensure_ascii=False))
+    ms = int((time.perf_counter() - t0) * 1000)
+
+    fallback_plan = generate_debug_plan(ir)
+    gnd_tp = next((tp for tp in (ir.topology.test_points if ir.topology else []) if tp.role == "gnd"), None)
+    default_black = (
+        {"designator": gnd_tp.designator, "pad": gnd_tp.pad_number, "net": gnd_tp.net_name, "x": gnd_tp.x, "y": gnd_tp.y}
+        if gnd_tp
+        else None
+    )
+
+    grounded_steps: list[DebugStep] = []
+    for idx, item in enumerate(raw.get("steps") or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        des_raw = str(item.get("red_designator") or "").strip().upper()
+        comp = _lookup_component_ci(ir, des_raw) if des_raw else None
+        pad_num = str(item.get("red_pad") or "").strip()
+        net_name = str(item.get("net_name") or "").strip()
+
+        red_probe = None
+        black_probe = default_black
+        target_des: list[str] = []
+
+        if comp:
+            pad_nets = comp.pcb.pad_nets if comp.pcb else {}
+            if not pad_num or pad_num not in pad_nets:
+                if net_name:
+                    pad_num = next((p for p, n in pad_nets.items() if n == net_name), pad_num or next(iter(pad_nets), "1"))
+                else:
+                    pad_num = next(iter(pad_nets), "1")
+            actual_net = pad_nets.get(pad_num, net_name)
+            px, py = (comp.pcb.pad_coords.get(pad_num, (comp.pcb.x, comp.pcb.y)) if comp.pcb else (comp.sch_x or 0.0, comp.sch_y or 0.0))
+            red_probe = {"designator": comp.designator, "pad": pad_num, "net": actual_net, "x": px, "y": py}
+            black_probe = _find_nearest_gnd_probe(ir, comp.designator, px, py, default_black)
+            target_des = list(dict.fromkeys([comp.designator] + ([black_probe["designator"]] if black_probe else [])))
+            net_name = actual_net or net_name
+
+        phase = str(item.get("phase") or "power_check")
+        inst_map = {
+            "cold_check": "ut61eplus_ohm",
+            "power_check": "ut61eplus_dcv",
+            "ripple_check": "scpi_scope",
+            "mcu_control": "mcu_swd",
+            "visual_verify": "visual",
+        }
+        exp_v = item.get("expected_voltage")
+        if phase == "cold_check":
+            expected: dict[str, Any] = {"metric": "resistance_ohm", "min": 20.0, "unit": "Ω"}
+        elif phase == "ripple_check":
+            expected = {"metric": "ripple_vpp_mv", "max": 40.0, "unit": "mV"}
+        elif isinstance(exp_v, (int, float)):
+            nom = float(exp_v)
+            tol = max(abs(nom) * 0.08, 0.15)
+            expected = {"metric": "dc_voltage_v", "nominal": round(nom, 3), "min": round(nom - tol, 3), "max": round(nom + tol, 3), "unit": "V"}
+        else:
+            expected = {"metric": "dc_voltage_v", "unit": "V"}
+
+        grounded_steps.append(
+            DebugStep(
+                step_id=f"AI_{idx:02d}",
+                order=idx,
+                phase=phase,
+                title=str(item.get("title") or f"AI 调试步骤 {idx}"),
+                instruction=str(item.get("instruction") or ""),
+                instrument=inst_map.get(phase, "ut61eplus_dcv"),
+                target_designators=target_des,
+                red_probe=red_probe,
+                black_probe=black_probe,
+                net_name=net_name or None,
+                expected=expected,
+                safety_tip=str(item.get("safety_tip") or "确认表笔尖不短接相邻焊盘。"),
+            )
+        )
+
+    plan = DebugTestPlan(
+        project_name=ir.project_name,
+        board_type=ir.topology.board_type if ir.topology else "unknown",
+        summary=str(raw.get("board_overview") or fallback_plan.summary),
+        steps=grounded_steps or fallback_plan.steps,
+        warnings=list(ir.warnings),
+    )
+    return {
+        "ok": True,
+        "engine": f"llm:{vid}",
+        "model": client.model,
+        "latency_ms": ms,
+        "board_overview": str(raw.get("board_overview") or ""),
+        "functional_blocks": list(raw.get("functional_blocks") or []),
+        "plan": plan.to_dict(),
+    }

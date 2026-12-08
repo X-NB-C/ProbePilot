@@ -13,8 +13,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from probepilot import __version__
+from probepilot.agent.copilot import ask_hardware_copilot, generate_ai_enhanced_plan
 from probepilot.agent.diagnoser import diagnose_hardware_issue
-from probepilot.agent.providers import list_supported_vendors
+from probepilot.agent.keystore import get_public_llm_status, resolve_vendor_credentials, save_vendor_config
+from probepilot.agent.providers import LlmProviderClient, list_supported_vendors
 from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
 from probepilot.eda.client import EasyEdaCliClient, detect_lceda_cli
 from probepilot.eda.models import BoardIR
@@ -37,6 +39,7 @@ class DesktopState:
         self.lock = threading.Lock()
         self.active_ir: BoardIR | None = None
         self.active_plan: DebugTestPlan | None = None
+        self.latest_dmm_reading: dict[str, Any] | None = None
         self._dmm: Ut61ePlusDevice | None = None
         self.dmm_lock = threading.Lock()
 
@@ -101,7 +104,9 @@ class DesktopState:
             reading = self._dmm.poll_once(timeout_sec=2.0)
             if reading is None:
                 return {"connected": True, "reading": None, "message": "已识别 UT61E+ 设备，等待数据帧（请长按表身 USB/蓝牙 键 2 秒）。"}
-            return {"connected": True, "reading": reading.to_dict(), "message": "实时采数成功"}
+            r_dict = reading.to_dict()
+            self.latest_dmm_reading = r_dict
+            return {"connected": True, "reading": r_dict, "message": "实时采数成功"}
 
 
 def _list_directory(dir_path: str | None = None) -> dict[str, Any]:
@@ -265,6 +270,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     for d in sorted(state.cases_dir.iterdir()):
                         if d.is_dir() and list(d.glob("*.eprj3")):
                             cases.append({"id": d.name, "path": str(d)})
+                llm_status = get_public_llm_status(root)
                 self._send_json(
                     {
                         "ok": True,
@@ -273,11 +279,16 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         "ut61e": {"detected": len(ut_paths) > 0, "device_count": len(ut_paths)},
                         "scope": scopes,
                         "mcu": mcu_if,
-                        "vendors": list_supported_vendors(),
+                        "llm": llm_status,
+                        "vendors": llm_status["vendors"],
                         "builtin_cases": cases,
                         "replay_fixtures": list_replay_fixtures(state.cases_dir),
                     }
                 )
+                return
+
+            if path == "/api/llm/config":
+                self._send_json({"ok": True, **get_public_llm_status(root)})
                 return
 
             if path == "/api/fs/list":
@@ -466,21 +477,90 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     self._send_json({"ok": res.ok, "result": res.to_dict()})
                     return
 
+                if path == "/api/llm/config":
+                    status = save_vendor_config(
+                        vendor_id=body.get("vendor_id") or None,
+                        api_key=body.get("api_key"),
+                        model=body.get("model"),
+                        base_url=body.get("base_url"),
+                        set_active=bool(body.get("set_active", False)),
+                        active_vendor=body.get("active_vendor"),
+                        workspace_root=root,
+                    )
+                    self._send_json({"ok": True, **status})
+                    return
+
+                if path == "/api/llm/test":
+                    vid = str(body.get("vendor_id") or "").strip()
+                    raw_key = str(body.get("api_key") or "").strip()
+                    model = str(body.get("model") or "").strip() or None
+                    base_url = str(body.get("base_url") or "").strip() or None
+                    _, saved_key, saved_model, saved_url = resolve_vendor_credentials(vid, root)
+                    eff_key = raw_key if (raw_key and "****" not in raw_key) else saved_key
+                    client = LlmProviderClient(
+                        vendor_id=vid,
+                        api_key=eff_key,
+                        model=model or saved_model,
+                        base_url=base_url or saved_url,
+                        timeout_sec=20.0,
+                    )
+                    ping_res = client.ping()
+                    self._send_json(ping_res)
+                    return
+
+                if path == "/api/ai/chat":
+                    with state.lock:
+                        ir = state.active_ir
+                    if ir is None:
+                        self._send_json({"ok": False, "error": "请先加载或同步一块电路板工程，AI 才能结合真实网表作答。"}, status=400)
+                        return
+                    question = str(body.get("question") or "").strip()
+                    if not question:
+                        self._send_json({"ok": False, "error": "请输入问题内容"}, status=400)
+                        return
+                    res = ask_hardware_copilot(
+                        ir=ir,
+                        question=question,
+                        history=list(body.get("history") or []),
+                        active_step=body.get("active_step") or None,
+                        latest_dmm=state.latest_dmm_reading,
+                        vendor_id=body.get("vendor_id") or None,
+                        workspace_root=root,
+                    )
+                    self._send_json(res)
+                    return
+
+                if path == "/api/ai/plan":
+                    with state.lock:
+                        ir = state.active_ir
+                    if ir is None:
+                        self._send_json({"ok": False, "error": "请先加载或同步一块电路板工程"}, status=400)
+                        return
+                    res = generate_ai_enhanced_plan(
+                        ir=ir,
+                        vendor_id=body.get("vendor_id") or None,
+                        workspace_root=root,
+                    )
+                    self._send_json(res)
+                    return
+
                 if path == "/api/diagnose":
                     with state.lock:
                         ir = state.active_ir
                     if ir is None:
                         self._send_json({"ok": False, "error": "请先加载一个 `.eprj3` 工程"}, status=400)
                         return
+                    eff_vid, eff_key, eff_model, eff_url = resolve_vendor_credentials(body.get("vendor_id") or None, root)
                     diag = diagnose_hardware_issue(
                         ir=ir,
                         symptom=str(body.get("symptom") or "led_always_off"),
                         target_net=body.get("target_net") or None,
                         target_designator=body.get("target_designator") or None,
                         measured=body.get("measured") or None,
-                        vendor_id=body.get("vendor_id") or "offline",
-                        api_key=body.get("api_key") or None,
-                        model=body.get("model") or None,
+                        vendor_id=eff_vid,
+                        api_key=body.get("api_key") or eff_key,
+                        model=body.get("model") or eff_model,
+                        base_url=eff_url,
                     )
                     self._send_json({"ok": True, "diagnosis": diag.to_dict()})
                     return

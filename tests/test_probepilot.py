@@ -10,7 +10,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from probepilot.agent.copilot import ask_hardware_copilot, extract_locate_targets
 from probepilot.agent.diagnoser import diagnose_hardware_issue
+from probepilot.agent.keystore import get_public_llm_status, mask_key, save_vendor_config
 from probepilot.agent.providers import list_supported_vendors
 from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
 from probepilot.desktop.server import create_server
@@ -127,6 +129,40 @@ class TestProbePilotCore(unittest.TestCase):
         ids = {v["vendor_id"] for v in vendors}
         for required in ("deepseek", "qwen", "glm", "kimi", "doubao", "minimax", "hunyuan", "gemini", "claude", "openai"):
             self.assertIn(required, ids)
+
+    def test_keystore_masking_and_copilot_pin_extraction(self) -> None:
+        self.assertEqual(mask_key("sk-1234567890abcdef"), "sk-1****cdef")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            st = save_vendor_config(
+                vendor_id="deepseek",
+                api_key="sk-testsecret998877",
+                model="deepseek-reasoner",
+                set_active=True,
+                workspace_root=root,
+            )
+            self.assertEqual(st["active_vendor"], "deepseek")
+            ds = next(v for v in st["vendors"] if v["vendor_id"] == "deepseek")
+            self.assertTrue(ds["configured"])
+            self.assertEqual(ds["model"], "deepseek-reasoner")
+            self.assertIn("****", ds["api_key_masked"])
+            self.assertNotIn("testsecret", ds["api_key_masked"])
+
+            st2 = get_public_llm_status(root)
+            self.assertEqual(st2["active_model"], "deepseek-reasoner")
+
+        ir = parse_eprj3(CASES_DIR / "case01_stm32_blink")
+        targets = extract_locate_targets("建议先用红表笔测 U1.2 (+3.3V)，再测 LED1 第1脚 和 R1。", ir)
+        labels = [t["designator"] for t in targets]
+        self.assertIn("U1", labels)
+        self.assertIn("LED1", labels)
+        self.assertIn("R1", labels)
+        u1_t = next(t for t in targets if t["designator"] == "U1")
+        self.assertEqual(u1_t["pad"], "2")
+
+        offline_resp = ask_hardware_copilot(ir, "这块板子怎么调试？", vendor_id="offline")
+        self.assertTrue(offline_resp["ok"])
+        self.assertEqual(offline_resp["engine"], "offline_local")
 
     def test_epro_zip_and_live_dump_parsers(self) -> None:
         # 1. Synthetic .epro ZIP archive round-trip

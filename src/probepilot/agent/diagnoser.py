@@ -43,13 +43,14 @@ def diagnose_hardware_issue(
     vendor_id: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
+    base_url: str | None = None,
 ) -> DiagnosisResult:
     """Run deterministic netlist-based fault diagnosis, optionally enhanced by any configured LLM vendor."""
     base = _deterministic_diagnose(ir, symptom, target_net, target_designator, measured)
 
     if vendor_id and vendor_id != "offline":
         try:
-            client = LlmProviderClient(vendor_id=vendor_id, api_key=api_key, model=model)
+            client = LlmProviderClient(vendor_id=vendor_id, api_key=api_key, model=model, base_url=base_url)
             compact_context = {
                 "project": ir.project_name,
                 "board_type": ir.topology.board_type if ir.topology else "unknown",

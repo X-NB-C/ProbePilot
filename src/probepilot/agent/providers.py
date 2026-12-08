@@ -77,6 +77,31 @@ class LlmProviderClient:
         self.base_url = (base_url or env_url or self.spec.default_base_url).rstrip("/")
         self.timeout_sec = timeout_sec
 
+    def chat_text(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
+        """Send a multi-turn conversation and return clean assistant text."""
+        if not self.api_key and self.vendor_id != "ollama":
+            raise RuntimeError(f"未配置 {self.spec.display_name} API Key（环境变量 {self.spec.api_key_env} 或本地配置）。")
+        return self._dispatch_messages(system_prompt, messages)
+
+    def ping(self) -> dict[str, Any]:
+        """Verify live API connectivity and measure round-trip latency."""
+        import time
+
+        t0 = time.perf_counter()
+        reply = self.chat_text(
+            "You are a concise connectivity probe.",
+            [{"role": "user", "content": "Reply with exactly: OK"}],
+        )
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "vendor_id": self.vendor_id,
+            "display_name": self.spec.display_name,
+            "model": self.model,
+            "latency_ms": ms,
+            "reply_preview": reply.strip()[:80],
+        }
+
     def chat_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         """Request a compact JSON object with 1-shot self-repair if the model wraps markdown fences."""
         if not self.api_key and self.vendor_id != "ollama":
@@ -99,44 +124,51 @@ class LlmProviderClient:
         return parsed2
 
     def _dispatch(self, system_prompt: str, user_prompt: str) -> str:
-        if self.spec.protocol == "gemini":
-            return self._call_gemini(system_prompt, user_prompt)
-        if self.spec.protocol == "anthropic":
-            return self._call_anthropic(system_prompt, user_prompt)
-        return self._call_openai_compat(system_prompt, user_prompt)
+        return self._dispatch_messages(system_prompt, [{"role": "user", "content": user_prompt}])
 
-    def _call_openai_compat(self, system_prompt: str, user_prompt: str) -> str:
+    def _dispatch_messages(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
+        if self.spec.protocol == "gemini":
+            return self._call_gemini(system_prompt, messages)
+        if self.spec.protocol == "anthropic":
+            return self._call_anthropic(system_prompt, messages)
+        return self._call_openai_compat(system_prompt, messages)
+
+    def _call_openai_compat(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
         url = f"{self.base_url}/chat/completions"
-        body = {
+        full_msgs = [{"role": "system", "content": system_prompt}, *messages]
+        body: dict[str, Any] = {
             "model": self.model,
-            "temperature": 0.1,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "messages": full_msgs,
         }
+        if "reasoner" not in self.model.lower():
+            body["temperature"] = 0.2
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         resp = _http_post_json(url, body, headers, self.timeout_sec)
-        return str(resp["choices"][0]["message"]["content"])
+        msg = resp["choices"][0]["message"]
+        return str(msg.get("content") or msg.get("reasoning_content") or "")
 
-    def _call_gemini(self, system_prompt: str, user_prompt: str) -> str:
+    def _call_gemini(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
         url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
+        contents = [
+            {"role": "model" if m.get("role") == "assistant" else "user", "parts": [{"text": str(m.get("content") or "")}]}
+            for m in messages
+        ]
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.2},
         }
         resp = _http_post_json(url, body, {"Content-Type": "application/json"}, self.timeout_sec)
         return str(resp["candidates"][0]["content"]["parts"][0]["text"])
 
-    def _call_anthropic(self, system_prompt: str, user_prompt: str) -> str:
+    def _call_anthropic(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
         url = f"{self.base_url}/messages"
         body = {
             "model": self.model,
-            "max_tokens": 1024,
-            "temperature": 0.1,
+            "max_tokens": 1536,
+            "temperature": 0.2,
             "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
+            "messages": [{"role": m.get("role", "user"), "content": str(m.get("content") or "")} for m in messages],
         }
         headers = {
             "Content-Type": "application/json",

@@ -225,6 +225,38 @@
   }
   .fs-item:hover { border-color: var(--accent); background: #1b2a44; }
   .fs-item.eprj { border-color: #16a34a; background: rgba(21,128,61,.18); }
+
+  /* AI Hardware Copilot Chat Panel */
+  .chat-box {
+    background: #080f1d; border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px; height: 240px; overflow-y: auto; margin-bottom: 8px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .chat-msg {
+    padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.55;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .chat-msg.user {
+    background: #173459; border: 1px solid #2b5a91; align-self: flex-end; max-width: 88%;
+  }
+  .chat-msg.ai {
+    background: #121c30; border: 1px solid #253652; align-self: flex-start; width: 100%;
+  }
+  .pin-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .pin-chip {
+    background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid #ef4444;
+    border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .pin-chip:hover { background: #dc2626; color: #fff; }
+  .quick-chip {
+    background: #152238; color: #93c5fd; border: 1px solid #29456b;
+    border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer;
+  }
+  .quick-chip:hover { background: #1f3557; border-color: var(--accent); }
+  .ai-blocks {
+    background: #0d1a2e; border: 1px solid #244066; border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; display: none;
+  }
 </style>
 </head>
 <body>
@@ -238,6 +270,9 @@
     </div>
   </div>
   <div class="status-bar">
+    <span class="pill" style="cursor:pointer;" onclick="switchTab('ai', document.querySelectorAll('.tab-btn')[2])" title="点击配置 DeepSeek 或其他大模型 Key">
+      <span id="dot-ai" class="dot"></span><span id="txt-ai">AI: 本地离线</span>
+    </span>
     <span class="pill"><span id="dot-eda" class="dot"></span><span id="txt-eda">EDA CLI 检测中</span></span>
     <span class="pill"><span id="dot-dmm" class="dot"></span><span id="txt-dmm">UT61E+ 检测中</span></span>
     <span class="pill"><span id="dot-scope" class="dot"></span><span id="txt-scope">示波器 SCPI</span></span>
@@ -274,9 +309,13 @@
           <span id="proj-title">未加载工程</span>
           <span id="proj-type" class="badge">待加载</span>
         </div>
-        <div id="proj-summary" style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px;">
-          点击顶部「STM32 点灯板 / ESP32 点灯板 / LDO 电源板」或「打开本地 .eprj3」即可开始智能调试。
+        <div id="proj-summary" style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:8px;">
+          点击顶部「同步当前EDA工程」或「打开 .eprj3 / .epro」即可开始智能调试。
         </div>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="btn primary" id="btn-ai-plan" style="width:100%;" onclick="runAiDeepPlan()">✨ 用 DeepSeek/大模型 深度分析并生成专业测试计划</button>
+        </div>
+        <div id="ai-blocks-box" class="ai-blocks"></div>
         <div id="steps-list"></div>
       </div>
     </div>
@@ -376,6 +415,32 @@
         </div>
         <div id="mcu-wire-cmd" class="code-line">等待下发 SWD / UART 控灯指令...</div>
       </div>
+
+      <!-- AI Hardware Copilot Chat Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>💬 AI 硬件副驾（自动带实时网表 & 万用表数）</span>
+          <div class="row">
+            <span id="copilot-engine-badge" class="badge">离线规则</span>
+            <button class="btn" style="padding:3px 8px;" onclick="clearCopilotChat()">清空</button>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:8px;">
+          <span class="quick-chip" onclick="sendQuickPrompt('请结合真实器件和网表，帮我拆解这块板子的电路原理架构、主要功能分区和上电调试重点。')">🧠 解读整板架构</span>
+          <span class="quick-chip" onclick="sendQuickPrompt('结合当前测试步骤和万用表实时读数，判断目前供电状态是否正常？下一步该测哪个引脚？')">📊 析当前实测</span>
+          <span class="quick-chip" onclick="sendQuickPrompt('如果当前测试点电压偏低或无输出，请按真实网表给出 3 步具体万用表排查顺序（写明位号.脚号）。')">🔧 异常排查</span>
+          <span class="quick-chip" onclick="sendQuickPrompt('当前板卡有哪些关键有源芯片或易缺货料？分别有什么注意事项？')">🔄 核心芯片分析</span>
+        </div>
+        <div id="chat-box" class="chat-box">
+          <div class="chat-msg ai">👋 你好！我是 ProbePilot 硬件调试副驾。
+加载板卡后直接问我任何电路问题（回答里提到的 `位号.脚号` 会自动变成红色定位按钮，点一下原版嘉立创EDA立刻放大红圈锁死该焊盘！）。
+💡 点击顶部「🤖 多模型 AI 引擎」填入 DeepSeek Key 即可开启深度电路推理。</div>
+        </div>
+        <div class="row">
+          <input id="chat-input" style="flex:1;" placeholder="问我关于这块板的任何问题（如：U8 怎么测？C12 偏低查哪？）" onkeydown="if(event.key==='Enter') sendCopilotMessage()" />
+          <button class="btn primary" id="btn-chat-send" onclick="sendCopilotMessage()">发送</button>
+        </div>
+      </div>
     </div>
   </div>
 </main>
@@ -438,8 +503,8 @@
       </div>
     </div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-      所有大模型共享同一套紧凑 JSON 通信协议与 1-shot 自修复重试机制。在终端配置对应环境变量（如 <code>DEEPSEEK_API_KEY</code>、<code>DASHSCOPE_API_KEY</code>、<code>GEMINI_API_KEY</code> 等）后，
-      既可在调试界面实时切换任意大模型进行深度排障，也可运行 <code>probepilot bench</code> 在同一版本下生成 10+ 厂商完整横评日志。
+      所有大模型共享同一套紧凑 JSON 与硬件网表协议。直接在此填入 <strong>DeepSeek</strong>（或任意厂商）API Key 并点「💾 保存」与「⭐ 设为默认」即可立即启用 AI 硬件副驾对话与深度测试规划；
+      所有密钥仅保存在本机 <code>llm_keys.json</code>（已加入 <code>.gitignore</code>，<strong>绝不会上传到 GitHub</strong>）。
     </p>
     <div id="vendor-grid" class="vendor-grid"></div>
   </div>
@@ -576,38 +641,117 @@ async function refreshStatus() {
   appState.builtinCases = {};
   (s.builtin_cases || []).forEach(c => { appState.builtinCases[c.id] = c.path; });
 
-  // Render vendors
-  renderVendors(s.vendors || []);
+  // Render LLM status & vendor config cards
+  if (s.llm) {
+    applyLlmStatus(s.llm);
+  } else {
+    renderVendors(s.vendors || [], 'offline');
+  }
 }
 
-function renderVendors(vendors) {
+function applyLlmStatus(llm) {
+  appState.activeVendor = llm.active_vendor || 'offline';
+  const dotAi = document.getElementById('dot-ai');
+  const txtAi = document.getElementById('txt-ai');
+  const badge = document.getElementById('copilot-engine-badge');
+  if (llm.active_vendor && llm.active_vendor !== 'offline' && llm.active_configured) {
+    dotAi.className = 'dot ok';
+    txtAi.textContent = `AI: ${llm.active_display_name} (${llm.active_model})`;
+    badge.textContent = `${llm.active_display_name} · ${llm.active_model}`;
+    badge.className = 'badge pass';
+  } else {
+    dotAi.className = 'dot warn';
+    txtAi.textContent = 'AI: 未配Key(点此配DeepSeek)';
+    badge.textContent = '本地离线规则';
+    badge.className = 'badge';
+  }
+  renderVendors(llm.vendors || [], llm.active_vendor || 'offline');
+}
+
+function renderVendors(vendors, activeVendor = 'offline') {
   const sel = document.getElementById('active-vendor-select');
-  const prev = sel.value;
   sel.innerHTML = '<option value="offline">离线确定性硬件故障树（零费用，瞬时响应）</option>';
   const grid = document.getElementById('vendor-grid');
   grid.innerHTML = '';
+
   vendors.forEach(v => {
     const opt = document.createElement('option');
     opt.value = v.vendor_id;
-    opt.textContent = `${v.display_name} (${v.default_model}) ${v.configured ? '[已配Key]' : '[未配Key]'}`;
+    opt.textContent = `${v.display_name} (${v.model || v.default_model}) ${v.configured ? '[已就绪]' : '[未配Key]'}`;
     sel.appendChild(opt);
 
+    const choices = (v.model_choices || [v.default_model]).map(m =>
+      `<option value="${m}" ${m === (v.model || v.default_model) ? 'selected' : ''}>${m}</option>`
+    ).join('');
+
     const card = document.createElement('div');
-    card.className = 'vendor-card';
+    card.className = 'vendor-card' + (v.vendor_id === activeVendor ? ' selected' : '');
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
         <strong>${v.display_name}</strong>
-        <span class="badge ${v.configured ? 'pass' : ''}">${v.configured ? 'Key 已就绪' : '待配置'}</span>
+        <span class="badge ${v.is_active ? 'pass' : (v.configured ? 'mcu' : '')}">
+          ${v.is_active ? '⭐ 当前默认' : (v.configured ? 'Key 已保存' : '未配置')}
+        </span>
       </div>
-      <div style="font-size:11px;color:var(--muted);line-height:1.5;">
-        默认模型：<code>${v.default_model}</code><br/>
-        协议类型：${v.protocol}<br/>
-        环境变量：<code>${v.api_key_env}</code>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">
+        环境变量：<code>${v.api_key_env}</code> ｜ 协议：${v.protocol}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <input id="key-${v.vendor_id}" type="password" placeholder="${v.api_key_masked ? ('已保存: ' + v.api_key_masked + '（留空不改）') : '粘贴 API Key (如 sk-...)'}" />
+        <select id="model-${v.vendor_id}">${choices}</select>
+        <div class="row">
+          <button class="btn primary" onclick="saveVendorKey('${v.vendor_id}', false)">💾 保存</button>
+          <button class="btn green" onclick="saveVendorKey('${v.vendor_id}', true)">⭐ 保存并设为默认</button>
+          <button class="btn" onclick="testVendorConn('${v.vendor_id}')">🔌 测试连通</button>
+        </div>
+        <div id="test-msg-${v.vendor_id}" style="font-size:11px;color:var(--muted);"></div>
       </div>
     `;
     grid.appendChild(card);
   });
-  if (prev) sel.value = prev;
+
+  sel.value = activeVendor;
+  sel.onchange = async () => {
+    const res = await apiPost('/api/llm/config', { active_vendor: sel.value });
+    if (res.ok) applyLlmStatus(res);
+  };
+}
+
+async function saveVendorKey(vid, setActive) {
+  const keyVal = (document.getElementById('key-' + vid)?.value || '').trim();
+  const modelVal = document.getElementById('model-' + vid)?.value || '';
+  const msgEl = document.getElementById('test-msg-' + vid);
+  msgEl.textContent = '⏳ 正在保存到本机 llm_keys.json...';
+  const res = await apiPost('/api/llm/config', {
+    vendor_id: vid,
+    api_key: keyVal || null,
+    model: modelVal,
+    set_active: setActive,
+  });
+  if (res.ok) {
+    applyLlmStatus(res);
+    const el2 = document.getElementById('test-msg-' + vid);
+    if (el2) el2.innerHTML = `<span style="color:#4ade80;">✅ 已安全保存至本地 llm_keys.json${setActive ? ' 并设为默认引擎' : ''}！</span>`;
+  } else {
+    msgEl.innerHTML = `<span style="color:#f87171;">❌ 保存失败：${res.error}</span>`;
+  }
+}
+
+async function testVendorConn(vid) {
+  const keyVal = (document.getElementById('key-' + vid)?.value || '').trim();
+  const modelVal = document.getElementById('model-' + vid)?.value || '';
+  const msgEl = document.getElementById('test-msg-' + vid);
+  msgEl.textContent = '⏳ 正在发起实时连通测试...';
+  const res = await apiPost('/api/llm/test', {
+    vendor_id: vid,
+    api_key: keyVal || null,
+    model: modelVal,
+  });
+  if (res.ok) {
+    msgEl.innerHTML = `<span style="color:#4ade80;">✅ 连通成功！模型 ${res.model}，耗时 ${res.latency_ms}ms（回复: ${res.reply_preview}）</span>`;
+  } else {
+    msgEl.innerHTML = `<span style="color:#f87171;">❌ 连通失败：${res.error}</span>`;
+  }
 }
 
 async function loadBuiltinCase(caseId) {
@@ -1362,6 +1506,137 @@ async function searchSubstitutes() {
       </div>
     `;
   }).join('');
+}
+
+// --- AI Hardware Copilot Chat & Deep Plan ---
+appState.chatHistory = [];
+
+function clearCopilotChat() {
+  appState.chatHistory = [];
+  document.getElementById('chat-box').innerHTML = '<div class="chat-msg ai">对话已清空，随时针对当前电路板继续提问！</div>';
+}
+
+function sendQuickPrompt(text) {
+  document.getElementById('chat-input').value = text;
+  sendCopilotMessage();
+}
+
+function appendChatBubble(role, text, locateTargets = [], metaText = '') {
+  const box = document.getElementById('chat-box');
+  const div = document.createElement('div');
+  div.className = 'chat-msg ' + (role === 'user' ? 'user' : 'ai');
+  div.textContent = text;
+  if (metaText) {
+    const meta = document.createElement('div');
+    meta.style.cssText = 'font-size:10px;color:#64748b;margin-top:4px;';
+    meta.textContent = metaText;
+    div.appendChild(meta);
+  }
+  if (locateTargets && locateTargets.length) {
+    const chips = document.createElement('div');
+    chips.className = 'pin-chips';
+    locateTargets.forEach(t => {
+      const btn = document.createElement('button');
+      btn.className = 'pin-chip';
+      btn.textContent = '📍 定位 ' + t.label;
+      btn.onclick = () => locateTargetFromChat(t);
+      chips.appendChild(btn);
+    });
+    div.appendChild(chips);
+  }
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function locateTargetFromChat(target) {
+  if (!appState.loaded) return;
+  appState.highlightFaults = [target.designator];
+  const pseudoStep = {
+    target_designators: [target.designator],
+    red_probe: target.red_probe,
+    black_probe: target.black_probe,
+  };
+  renderPcbSvg(pseudoStep);
+  document.getElementById('lbl-red').textContent = `${target.designator}.${target.pad} (${target.net || '测点'})`;
+  document.getElementById('lbl-hl').textContent = target.designator;
+  const lbl = document.getElementById('lbl-eda-sync');
+  lbl.textContent = `⏳ 正在原版EDA定位 ${target.label}...`;
+  const res = await apiPost('/api/eda/highlight', {
+    designators: [target.designator],
+    red_probe: target.red_probe,
+    black_probe: target.black_probe,
+  });
+  if (res.ok && res.result && res.result.ok) {
+    lbl.textContent = `✅ AI 副驾已联动原版EDA精准锁定：${target.label}`;
+  } else {
+    lbl.textContent = `📌 已在左侧PCB视图高亮 ${target.label}`;
+  }
+}
+
+async function sendCopilotMessage() {
+  const input = document.getElementById('chat-input');
+  const q = input.value.trim();
+  if (!q) return;
+  if (!appState.loaded) { alert('请先同步或加载一块电路板工程'); return; }
+  input.value = '';
+  appendChatBubble('user', q);
+
+  const btn = document.getElementById('btn-chat-send');
+  btn.disabled = true;
+  btn.textContent = '思考中...';
+  try {
+    const activeStep = appState.loaded.plan.steps[appState.selectedStepIdx] || null;
+    const res = await apiPost('/api/ai/chat', {
+      question: q,
+      history: appState.chatHistory,
+      active_step: activeStep,
+      vendor_id: document.getElementById('active-vendor-select').value || null,
+    });
+    if (!res.ok) {
+      appendChatBubble('ai', '❌ 调用失败：' + (res.error || '请检查 API Key 或网络'));
+      return;
+    }
+    appState.chatHistory.push({ role: 'user', content: q }, { role: 'assistant', content: res.reply });
+    const meta = `引擎: ${res.engine} (${res.model}) · ${res.latency_ms}ms` + (res.locate_targets?.length ? ` · 已自动提取 ${res.locate_targets.length} 个可定位焊盘` : '');
+    appendChatBubble('ai', res.reply, res.locate_targets || [], meta);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '发送';
+  }
+}
+
+async function runAiDeepPlan() {
+  if (!appState.loaded) { alert('请先加载或同步一块电路板工程'); return; }
+  const btn = document.getElementById('btn-ai-plan');
+  const oldTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ DeepSeek 正在深度解读电路原理并生成专业测点...';
+  try {
+    const res = await apiPost('/api/ai/plan', {
+      vendor_id: document.getElementById('active-vendor-select').value || null,
+    });
+    if (!res.ok) {
+      alert('AI 深度规划提示：' + (res.error || '请先在「🤖 多模型 AI 引擎」配置 DeepSeek API Key 并设为默认'));
+      return;
+    }
+    appState.loaded.plan = res.plan;
+    appState.selectedStepIdx = 0;
+    appState.stepStatuses = {};
+    document.getElementById('proj-summary').textContent = res.board_overview || res.plan.summary;
+
+    const blocksBox = document.getElementById('ai-blocks-box');
+    if (res.functional_blocks && res.functional_blocks.length) {
+      blocksBox.style.display = 'block';
+      blocksBox.innerHTML = `<div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">🧠 ${res.model} 识别的电路功能分区 (${res.latency_ms}ms)</div>` +
+        res.functional_blocks.map(b => `<div>• <strong>${b.name}</strong> (${(b.components || []).slice(0, 6).join(', ')})：${b.role}</div>`).join('');
+    }
+    renderStepsList();
+    selectStep(0, false);
+    appendChatBubble('ai', `✨ 已完成整板深度原理分析（${res.model}，耗时 ${res.latency_ms}ms），并生成 ${res.plan.steps.length} 个绑定真实精确焊盘坐标的专业调试步骤！\n\n${res.board_overview || ''}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldTxt;
+  }
 }
 
 // Auto-init on launch: prefer syncing the user's live EasyEDA Pro project; never hijack with dummy cases
