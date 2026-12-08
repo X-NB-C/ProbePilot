@@ -448,12 +448,12 @@ async function resolvePin(probe) {{
 const redPin = await resolvePin(redProbe);
 const blackPin = await resolvePin(blackProbe);
 
-// Step 1: Zoom cleanly onto the target component via native zoomToSelectedPrimitives
+// Step 1: Frame BOTH Red probe pad AND Black GND pad simultaneously with comfortable margin!
 let bounds = null;
 let zoomIds = [];
-if (redPin && redPin.compId) {{
-  zoomIds.push(redPin.compId);
-}} else {{
+if (redPin && redPin.compId) zoomIds.push(redPin.compId);
+if (blackPin && blackPin.compId && !zoomIds.includes(blackPin.compId)) zoomIds.push(blackPin.compId);
+if (zoomIds.length === 0) {{
   for (const d of targetDes) {{
     const c = compMap.get(d);
     const pid = c?.getState_PrimitiveId?.();
@@ -461,47 +461,71 @@ if (redPin && redPin.compId) {{
   }}
 }}
 
-if (zoomIds.length > 0) {{
+const hasRed = Boolean(redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number');
+const hasBlk = Boolean(blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number');
+
+if (hasRed && hasBlk && eda.dmt_EditorControl.zoomToRegion) {{
+  const minX = Math.min(redPin.x, blackPin.x);
+  const maxX = Math.max(redPin.x, blackPin.x);
+  const minY = Math.min(redPin.y, blackPin.y);
+  const maxY = Math.max(redPin.y, blackPin.y);
+  const span = Math.max(maxX - minX, maxY - minY, 160);
+  const pad = Math.max(span * 0.48, 160);
+  bounds = await eda.dmt_EditorControl.zoomToRegion(minX - pad, maxX + pad, maxY + pad, minY - pad, tabId);
+}} else if (zoomIds.length > 0) {{
   await eda.pcb_SelectControl.doSelectPrimitives(zoomIds);
   bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
 }}
 
-// Step 2: Lock final selection specifically onto the exact target pad
-const selectIds = [];
-if (redPin && redPin.padId) selectIds.push(redPin.padId);
-if (selectIds.length === 0) selectIds.push(...zoomIds);
+// Step 2: Clear white selection wash so our bright RED (+) and CYAN (-) markers pop with 100% clarity!
+await eda.pcb_SelectControl.clearSelected();
+const selOk = true;
 
-let selOk = false;
-if (selectIds.length > 0) {{
-  await eda.pcb_SelectControl.clearSelected();
-  selOk = await eda.pcb_SelectControl.doSelectPrimitives(selectIds);
-}}
-
-// Step 3: Draw clean, high-precision RED double-ring on exact RED probe pad + CYAN double-ring on exact GND pad
+// Step 3: Draw unmistakable auto-scaled engineering probe bullseyes:
+//   RED  (+) = bold double-ring + crosshair + big '+' polarity badge (Red Multimeter Probe)
+//   CYAN (-) = bold double-ring + square frame + big '-' polarity badge (Black/GND Probe)
 let redMarkerOk = false;
 let blackMarkerOk = false;
-if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
+const pairDist = (hasRed && hasBlk) ? Math.hypot(redPin.x - blackPin.x, redPin.y - blackPin.y) : 160;
+const rOuter = Math.max(32, Math.min(pairDist * 0.16, 64));
+const rInner = Math.max(14, rOuter * 0.45);
+const sym = Math.max(18, rOuter * 0.48);
+
+if (hasRed) {{
+  const rx = redPin.x, ry = redPin.y;
+  const plusX = rx + rOuter + sym * 1.15;
+  const plusY = ry + rOuter * 0.75;
   redMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
     [
-      {{ type: 'circle', x: redPin.x, y: redPin.y, r: 22 }},
-      {{ type: 'circle', x: redPin.x, y: redPin.y, r: 10 }},
-      {{ type: 'point', x: redPin.x, y: redPin.y }}
+      {{ type: 'circle', x: rx, y: ry, r: rOuter }},
+      {{ type: 'circle', x: rx, y: ry, r: rInner }},
+      {{ type: 'line', startX: rx - rOuter * 1.35, startY: ry, endX: rx - rInner, endY: ry }},
+      {{ type: 'line', startX: rx + rInner, startY: ry, endX: rx + rOuter * 1.35, endY: ry }},
+      {{ type: 'line', startX: rx, startY: ry - rOuter * 1.35, endX: rx, endY: ry - rInner }},
+      {{ type: 'line', startX: rx, startY: ry + rInner, endX: rx, endY: ry + rOuter * 1.35 }},
+      // Bold '+' polarity symbol right beside the RED probe pad
+      {{ type: 'line', startX: plusX - sym, startY: plusY, endX: plusX + sym, endY: plusY }},
+      {{ type: 'line', startX: plusX, startY: plusY - sym, endX: plusX, endY: plusY + sym }},
     ],
-    {{ r: 255, g: 38, b: 38, alpha: 1 }},
-    4,
+    {{ r: 255, g: 36, b: 36, alpha: 1 }},
+    5,
     false,
     tabId
   );
 }}
-if (blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number') {{
+if (hasBlk) {{
+  const bx = blackPin.x, by = blackPin.y;
+  const minusX = bx + rOuter + sym * 1.15;
+  const minusY = by - rOuter * 0.75;
   blackMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
     [
-      {{ type: 'circle', x: blackPin.x, y: blackPin.y, r: 22 }},
-      {{ type: 'circle', x: blackPin.x, y: blackPin.y, r: 10 }},
-      {{ type: 'point', x: blackPin.x, y: blackPin.y }}
+      {{ type: 'rectangle', left: bx - rOuter, right: bx + rOuter, top: by + rOuter, bottom: by - rOuter }},
+      {{ type: 'circle', x: bx, y: by, r: rInner }},
+      // Bold '-' GND symbol right beside the BLACK/GND probe pad
+      {{ type: 'line', startX: minusX - sym, startY: minusY, endX: minusX + sym, endY: minusY }},
     ],
-    {{ r: 0, g: 215, b: 255, alpha: 1 }},
-    4,
+    {{ r: 0, g: 220, b: 255, alpha: 1 }},
+    5,
     false,
     tabId
   );
@@ -509,7 +533,7 @@ if (blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number'
 
 return {{
   tabId,
-  matchedCount: selectIds.length,
+  matchedCount: zoomIds.length,
   matchedDesignators: targetDes,
   redPin,
   blackPin,
