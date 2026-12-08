@@ -254,8 +254,10 @@ return {
         keep_open: bool = True,
         session_id: str | None = None,
         auto_open: bool = False,
+        view_mode: str = "2d",
+        layer_id: int = 1,
     ) -> dict[str, Any]:
-        """Select, zoom, and draw native EasyEDA Pro red/cyan pad markers on the real PCB canvas."""
+        """Select, zoom, and highlight on 2D PCB (red/cyan pad rings) OR fly WebGPU 3D camera straight onto the target pad."""
         reused = bool(session_id)
         if not session_id:
             norm_path = Path(project_path).resolve()
@@ -289,6 +291,95 @@ return {
                 session_id = str(opened.value.get("sessionId") or opened.value.get("id") or "")
                 if not session_id:
                     return {"ok": False, "reason": "未获取到有效 CLI sessionId", "designators": designators}
+
+        # Zero-flicker 3D WebGPU camera fly-to mode (v4.1.118+ pcb_3DPreview.setCamera)
+        if str(view_mode).lower() == "3d":
+            des_json = json.dumps([str(d) for d in designators if d], ensure_ascii=False)
+            red_json = json.dumps(red_probe, ensure_ascii=False)
+            js_3d = f"""
+const targetDes = {des_json};
+const redProbe = {red_json};
+let tx = redProbe && typeof redProbe.x === 'number' ? redProbe.x : null;
+let ty = redProbe && typeof redProbe.y === 'number' ? redProbe.y : null;
+let layer = {int(layer_id or 1)};
+let label = redProbe && redProbe.designator ? (redProbe.designator + '.' + (redProbe.pad || '1')) : (targetDes[0] || '');
+
+function find3dTab(node) {{
+  if (!node) return null;
+  if (Array.isArray(node.tabs)) {{
+    const hit = node.tabs.find(t => t.documentType === 15 || (t.icon?.iconClassName || '').includes('3d'));
+    if (hit) return hit;
+  }}
+  if (Array.isArray(node.children)) {{
+    for (const ch of node.children) {{
+      const hit = find3dTab(ch);
+      if (hit) return hit;
+    }}
+  }}
+  return null;
+}}
+
+const tree = await eda.dmt_EditorControl.getSplitScreenTree?.();
+let tab3d = find3dTab(tree);
+let tab3dId = tab3d ? tab3d.tabId : null;
+
+if (tx === null || ty === null || !tab3dId) {{
+  const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+  if (!boards.length || !boards[0]?.pcb?.uuid) return {{ ok: false, reason: '未找到 PCB 文档' }};
+  const pcbTabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+  if (tx === null || ty === null) {{
+    const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+    const c = comps.find(x => targetDes.includes(String(x.getState_Designator?.() || '')));
+    if (c) {{
+      tx = c.getState_X?.();
+      ty = c.getState_Y?.();
+      layer = c.getState_Layer?.() || 1;
+      label = c.getState_Designator?.() || label;
+    }}
+  }}
+  if (!tab3dId) {{
+    tab3dId = await eda.dmt_EditorControl.openPcb3DPreview(pcbTabId);
+    await new Promise(r => setTimeout(r, 600));
+  }}
+}}
+
+if (!tab3dId) return {{ ok: false, reason: '无法打开 3D 预览标签页' }};
+await eda.dmt_EditorControl.activateDocument(tab3dId);
+if (typeof tx !== 'number' || typeof ty !== 'number') {{
+  return {{ ok: false, reason: '缺少目标器件坐标，无法定位 3D 相机' }};
+}}
+
+const zSign = layer === 2 ? -1 : 1;
+await eda.pcb_3DPreview.setCamera({{
+  target: {{ x: tx, y: ty, z: 31 * zSign }},
+  position: {{ x: tx, y: ty - 280 * zSign, z: 980 * zSign }},
+  up: {{ x: 0, y: 1, z: 0 }},
+  isOrth: false
+}});
+
+return {{
+  ok: true,
+  mode: '3d',
+  tab3dId,
+  layer,
+  x: tx,
+  y: ty,
+  redPin: redProbe ? {{ designator: redProbe.designator, padNumber: redProbe.pad || '1', net: redProbe.net || '', x: tx, y: ty }} : null,
+  matchedCount: 1,
+  matchedDesignators: targetDes,
+  markerOk: true
+}};
+"""
+            res3d = self.invoke(session_id, js_3d, timeout_ms=25000)
+            return {
+                "ok": res3d.ok and isinstance(res3d.value, dict) and bool(res3d.value.get("ok", True)),
+                "reused_live_session": reused,
+                "session_id": session_id,
+                "designators": designators,
+                "mode": "3d",
+                "value": res3d.value,
+                "error": res3d.error,
+            }
 
         # Embed arguments directly into top-level async script body (verified on EasyEDA Pro V4.1.126)
         des_json = json.dumps([str(d) for d in designators if d], ensure_ascii=False)

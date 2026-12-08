@@ -416,7 +416,8 @@
         <label style="font-size:11px;color:#86efac;cursor:pointer;display:inline-flex;align-items:center;gap:4px;" title="点击左侧步骤时自动在原版嘉立创EDA放大并高亮焊盘">
           <input type="checkbox" id="chk-auto-eda" checked /> 自动联动EDA
         </label>
-        <button class="btn primary icon-only" onclick="highlightInEda(true)" title="立即在原版嘉立创EDA放大并红/青圈锁定当前焊盘">📌 定位原版EDA</button>
+        <button class="btn icon-only" id="btn-eda-3d-mode" onclick="toggleEda3dMode()" title="切换联动原版嘉立创EDA的 2D 焊盘红圈模式 或 3D WebGPU 视角飞抵模式">🧊 2D模式</button>
+        <button class="btn primary icon-only" onclick="highlightInEda(true)" title="立即在原版嘉立创EDA定位当前测点">📌 定位EDA</button>
       </div>
     </div>
 
@@ -653,6 +654,7 @@ const appState = {
   panY: 0,
   chatHistory: [],
   activeVendor: 'offline',
+  eda3dMode: false,
 };
 
 function switchTab(name, btn) {
@@ -1016,17 +1018,29 @@ async function captureRealEdaImage(silent = false) {
 
 function renderPcbSvg(step) {
   const svg = document.getElementById('pcb-svg');
+  const wrap = document.getElementById('pcb-wrap');
   const d = appState.loaded;
-  const W = 900, H = 600;
+  const rect = wrap ? wrap.getBoundingClientRect() : null;
+  const W = Math.max(Math.round((rect && rect.width) || 900), 320);
+  const H = Math.max(Math.round((rect && rect.height) || 600), 240);
   const useImg = Boolean(appState.preferRealImage && appState.realPcbImage && appState.realPcbImage.bounds);
 
-  let b, scaleX, scaleY, offX, offY;
+  let b, scaleX, scaleY, offX, offY, imgX = 0, imgY = 0, imgW = W, imgH = H;
   if (useImg) {
     const rb = appState.realPcbImage.bounds;
     b = { min_x: rb.left, max_x: rb.right, min_y: rb.bottom, max_y: rb.top };
-    scaleX = W / Math.max(b.max_x - b.min_x, 1);
-    scaleY = H / Math.max(b.max_y - b.min_y, 1);
-    offX = 0; offY = 0;
+    const spanX = Math.max(b.max_x - b.min_x, 1);
+    const spanY = Math.max(b.max_y - b.min_y, 1);
+    // Strict uniform scale (scaleX === scaleY) so the PCB keeps exact 1:1 true aspect ratio with zero stretch!
+    const uniformScale = Math.min(W / spanX, H / spanY);
+    scaleX = uniformScale;
+    scaleY = uniformScale;
+    imgW = spanX * uniformScale;
+    imgH = spanY * uniformScale;
+    offX = (W - imgW) / 2;
+    offY = (H - imgH) / 2;
+    imgX = offX;
+    imgY = H - (offY + imgH);
   } else {
     b = d.summary.board_bounds || { min_x: 0, max_x: 100, min_y: 0, max_y: 80 };
     const pad = 36;
@@ -1046,7 +1060,7 @@ function renderPcbSvg(step) {
 
   let inner = '';
   if (useImg) {
-    inner += `<image href="${appState.realPcbImage.data_url}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>`;
+    inner += `<image href="${appState.realPcbImage.data_url}" x="${imgX.toFixed(1)}" y="${imgY.toFixed(1)}" width="${imgW.toFixed(1)}" height="${imgH.toFixed(1)}" preserveAspectRatio="none"/>`;
   } else {
     inner += `<defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.06)" stroke-width="1"/></pattern></defs><rect x="0" y="0" width="${W}" height="${H}" fill="url(#grid)"/>`;
     const outlines = geom.outlines || [];
@@ -1118,17 +1132,41 @@ function renderPcbSvg(step) {
   });
 })();
 
+function toggleEda3dMode() {
+  appState.eda3dMode = !appState.eda3dMode;
+  const btn = document.getElementById('btn-eda-3d-mode');
+  if (appState.eda3dMode) {
+    btn.textContent = '🧊 3D联动中';
+    btn.className = 'btn green icon-only';
+  } else {
+    btn.textContent = '🧊 2D模式';
+    btn.className = 'btn icon-only';
+  }
+  if (appState.loaded) highlightInEda(false);
+}
+
 async function highlightInEda(showPopup = true) {
   if (!appState.loaded) return;
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   const des = appState.highlightFaults.length ? appState.highlightFaults : (step.target_designators || []);
   const lbl = document.getElementById('lbl-eda-sync');
-  lbl.textContent = '⏳ 定位中...';
-  const res = await apiPost('/api/eda/highlight', { designators: des, red_probe: step.red_probe || null, black_probe: step.black_probe || null });
+  const vm = appState.eda3dMode ? '3d' : '2d';
+  lbl.textContent = vm === '3d' ? '⏳ 3D视角飞抵中...' : '⏳ 2D锁焊盘中...';
+  const res = await apiPost('/api/eda/highlight', {
+    designators: des,
+    red_probe: step.red_probe || null,
+    black_probe: step.black_probe || null,
+    view_mode: vm,
+  });
   if (res.ok && res.result && res.result.ok) {
     appState.edaConnected = true;
     const v = res.result.value || {};
-    lbl.textContent = v.redPin ? `✅ 已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
+    if (vm === '3d') {
+      const side = v.layer === 2 ? '底层' : '顶层';
+      lbl.textContent = `🧊 3D已飞抵 ${v.redPin ? (v.redPin.designator + '.' + v.redPin.padNumber) : des[0]} (${side})`;
+    } else {
+      lbl.textContent = v.redPin ? `✅ 2D已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
+    }
   } else {
     const msg = (res.result && res.result.reason) || res.error || '离线';
     lbl.textContent = '📌 本地图高亮';
@@ -1445,10 +1483,11 @@ async function locateTargetFromChat(target) {
   appState.highlightFaults = [target.designator];
   renderPcbSvg({ target_designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe });
   document.getElementById('lbl-red').textContent = `${target.designator}.${target.pad} (${target.net || '测点'})`;
-  document.getElementById('lbl-eda-sync').textContent = `⏳ 定位 ${target.designator}.${target.pad}...`;
-  const res = await apiPost('/api/eda/highlight', { designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe });
+  const vm = appState.eda3dMode ? '3d' : '2d';
+  document.getElementById('lbl-eda-sync').textContent = vm === '3d' ? `⏳ 3D飞抵 ${target.designator}.${target.pad}...` : `⏳ 定位 ${target.designator}.${target.pad}...`;
+  const res = await apiPost('/api/eda/highlight', { designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe, view_mode: vm });
   document.getElementById('lbl-eda-sync').textContent = (res.ok && res.result && res.result.ok)
-    ? `✅ 已锁 ${target.designator}.${target.pad}` : `📌 已标 ${target.designator}.${target.pad}`;
+    ? `${vm === '3d' ? '🧊 3D已飞抵' : '✅ 2D已锁'} ${target.designator}.${target.pad}` : `📌 已标 ${target.designator}.${target.pad}`;
 }
 
 async function sendCopilotMessage() {
@@ -1526,6 +1565,10 @@ async function searchSubstitutes() {
     </div>
   `).join('');
 }
+
+window.addEventListener('resize', () => {
+  if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+});
 
 window.addEventListener('DOMContentLoaded', async () => {
   await refreshStatus();

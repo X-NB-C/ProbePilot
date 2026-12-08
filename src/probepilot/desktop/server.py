@@ -374,6 +374,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     designators = list(body.get("designators") or [])
                     red_probe = body.get("red_probe")
                     black_probe = body.get("black_probe")
+                    view_mode = str(body.get("view_mode") or "2d").lower()
+                    layer_id = int(body.get("layer_id") or 1)
+                    if red_probe and red_probe.get("designator") in ir.components:
+                        c = ir.components[red_probe["designator"]]
+                        if c.pcb is not None:
+                            layer_id = c.pcb.layer_id
                     try:
                         client = EasyEdaCliClient()
                         res = client.highlight_designators_in_eda(
@@ -383,6 +389,8 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                             black_probe=black_probe,
                             keep_open=True,
                             session_id=ir.live_session_id,
+                            view_mode=view_mode,
+                            layer_id=layer_id,
                         )
                         self._send_json({"ok": True, "result": res})
                     except Exception as exc:
