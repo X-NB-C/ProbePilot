@@ -27,6 +27,17 @@ def _find_edge_or_chrome() -> str | None:
     return shutil.which("msedge") or shutil.which("google-chrome") or shutil.which("chromium")
 
 
+def _is_probepilot_running(host: str, port: int) -> bool:
+    import urllib.request
+
+    try:
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with op.open(f"http://{host}:{port}/api/status", timeout=1.5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def launch_desktop_app(
     host: str = "127.0.0.1",
     port: int = 8765,
@@ -35,10 +46,26 @@ def launch_desktop_app(
 ) -> None:
     """Start ProbePilot local server and open a standalone desktop window (no browser tabs/address bar)."""
     root = (workspace_root or Path.cwd()).resolve()
-    httpd = create_server(host=host, port=port, workspace_root=root)
-    url = f"http://{host}:{port}"
+
+    httpd = None
+    actual_port = port
+    if not headless_server and _is_probepilot_running(host, port):
+        # Reuse existing running ProbePilot backend cleanly instead of failing with WinError 10048
+        url = f"http://{host}:{port}"
+    else:
+        for candidate_port in range(port, port + 20):
+            try:
+                httpd = create_server(host=host, port=candidate_port, workspace_root=root)
+                actual_port = candidate_port
+                break
+            except OSError:
+                continue
+        if httpd is None:
+            raise OSError(f"Ports {port}-{port + 19} are all busy.")
+        url = f"http://{host}:{actual_port}"
 
     if headless_server:
+        assert httpd is not None
         print(f"ProbePilot Desktop Server listening at {url}", flush=True)
         try:
             httpd.serve_forever()
@@ -48,16 +75,17 @@ def launch_desktop_app(
             httpd.server_close()
         return
 
-    server_thread = threading.Thread(target=httpd.serve_forever, name="probepilot-http", daemon=True)
-    server_thread.start()
-    time.sleep(0.25)
+    if httpd is not None:
+        server_thread = threading.Thread(target=httpd.serve_forever, name="probepilot-http", daemon=True)
+        server_thread.start()
+        time.sleep(0.25)
 
     # Prefer native Edge/Chrome --app standalone desktop window (frameless chrome, zero address bar)
     app_browser = _find_edge_or_chrome()
     if app_browser:
         profile_dir = root / ".probepilot_profile"
         profile_dir.mkdir(exist_ok=True)
-        print(f"ProbePilot（智测领航）独立桌面窗口已启动：{url}", flush=True)
+        print(f"ProbePilot Desktop Window launched: {url}", flush=True)
         proc = subprocess.Popen(
             [
                 app_browser,
@@ -72,18 +100,19 @@ def launch_desktop_app(
         except KeyboardInterrupt:
             proc.terminate()
         finally:
-            httpd.shutdown()
-            httpd.server_close()
+            if httpd is not None:
+                httpd.shutdown()
+                httpd.server_close()
         return
 
     # Fallback: pywebview if installed, else default browser
     try:
         import webview  # type: ignore
 
-        webview.create_window("ProbePilot（智测领航）— AI 硬件调试副驾", url, width=1440, height=900)
+        webview.create_window("ProbePilot - AI Hardware Debug Copilot", url, width=1440, height=900)
         webview.start()
     except Exception:
-        print(f"ProbePilot 工作台已启动：{url}", flush=True)
+        print(f"ProbePilot Workbench running at: {url}", flush=True)
         webbrowser.open(url)
         try:
             while True:
@@ -91,5 +120,6 @@ def launch_desktop_app(
         except KeyboardInterrupt:
             pass
     finally:
-        httpd.shutdown()
-        httpd.server_close()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
