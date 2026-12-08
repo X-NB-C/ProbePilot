@@ -253,7 +253,7 @@
     display: none; flex-direction: column; overflow: hidden; resize: both;
   }
   .ai-float.open { display: flex; }
-  .ai-float.expanded { width: 680px; height: calc(100vh - 96px); }
+  .ai-float.expanded { width: min(680px, calc(100vw - 40px)); top: 56px; bottom: 72px; height: auto; }
   .ai-float-head {
     padding: 10px 14px; background: linear-gradient(90deg, #11223d, #152b4d);
     border-bottom: 1px solid var(--border-hi);
@@ -683,7 +683,21 @@ function toggleAiFloat(forceOpen) {
   }
 }
 function toggleAiExpand() {
-  document.getElementById('ai-float').classList.toggle('expanded');
+  const el = document.getElementById('ai-float');
+  const expanding = !el.classList.contains('expanded');
+  el.classList.toggle('expanded', expanding);
+  // Always clear inline drag/resize geometry so header buttons never clip off-screen
+  el.style.width = '';
+  el.style.height = '';
+  if (expanding) {
+    el.style.top = '56px';
+    el.style.bottom = '72px';
+    el.style.right = '20px';
+  } else {
+    el.style.top = '';
+    el.style.bottom = '72px';
+    el.style.right = '20px';
+  }
 }
 function askAiAboutLive() {
   toggleAiFloat(true);
@@ -706,8 +720,11 @@ function askAiAboutLive() {
     });
     window.addEventListener('mousemove', (e) => {
       if (!dragging) return;
-      const nr = Math.max(8, Math.min(window.innerWidth - 200, origRight - (e.clientX - startX)));
-      const nb = Math.max(8, Math.min(window.innerHeight - 120, origBottom - (e.clientY - startY)));
+      const rect = panel.getBoundingClientRect();
+      const maxBottom = Math.max(72, window.innerHeight - rect.height - 54);
+      const nr = Math.max(8, Math.min(window.innerWidth - Math.min(rect.width, 240), origRight - (e.clientX - startX)));
+      const nb = Math.max(12, Math.min(maxBottom, origBottom - (e.clientY - startY)));
+      panel.style.top = '';
       panel.style.right = nr + 'px';
       panel.style.bottom = nb + 'px';
     });
@@ -1459,7 +1476,7 @@ function appendChatBubble(role, text, locateTargets = [], metaText = '') {
   if (locateTargets && locateTargets.length) {
     const chips = document.createElement('div');
     chips.className = 'pin-chips';
-    locateTargets.forEach(t => {
+    locateTargets.slice(0, 10).forEach(t => {
       const btn = document.createElement('button');
       btn.className = 'pin-chip';
       btn.textContent = '📍 ' + t.label;

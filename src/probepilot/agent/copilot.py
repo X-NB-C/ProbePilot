@@ -157,10 +157,10 @@ def extract_locate_targets(reply_text: str, ir: BoardIR) -> list[dict[str, Any]]
                 "black_probe": blk,
             }
         )
-        if len(found) >= 8:
+        if len(found) >= 32:
             break
 
-    return found[:8]
+    return found[:32]
 
 
 def _lookup_component_ci(ir: BoardIR, des_upper: str):
