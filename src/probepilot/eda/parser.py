@@ -44,9 +44,10 @@ _SPEC_KEYS = {
 }
 
 _GROUND_PATTERNS = re.compile(r"^(A?D?P?GND\d*|VSS\d*|PGND\d*|AGND\d*|DGND\d*|COM|0V)$", re.IGNORECASE)
+_PWR_PREFIX = r"(?:^|[^A-Z0-9]|(?:V(?:IN|CC|DD|DDA|OUT|BUS|BAT|SYS|REG)|PWR|POS|NEG|IN|OUT))"
 _POWER_VOLTAGE_PATTERNS = [
-    (re.compile(r"(?:^|[^A-Z0-9])(\d+)V(\d+)(?:[^A-Z0-9]|$)", re.IGNORECASE), lambda m: float(f"{m.group(1)}.{m.group(2)}")),
-    (re.compile(r"(?:^|[^A-Z0-9])(\d+(?:\.\d+)?)V(?:[^A-Z0-9]|$)", re.IGNORECASE), lambda m: float(m.group(1))),
+    (re.compile(_PWR_PREFIX + r"(\d+)V(\d+)(?:[^A-Z0-9]|$)", re.IGNORECASE), lambda m: float(f"{m.group(1)}.{m.group(2)}")),
+    (re.compile(_PWR_PREFIX + r"(\d+(?:\.\d+)?)V(?:[^A-Z0-9]|$)", re.IGNORECASE), lambda m: float(m.group(1))),
 ]
 _POWER_KEYWORDS = re.compile(r"^(VBUS|VIN|VCC|VDD|VDDA|VBAT|VSYS|VOUT|VREG|PWR|\+\d|-\d)", re.IGNORECASE)
 
@@ -1134,7 +1135,10 @@ def _parse_spec_voltage(spec: str | None) -> float | None:
 
 
 def _extract_voltage(net_name: str) -> float | None:
-    sign = -1.0 if net_name.strip().startswith("-") or net_name.upper().startswith("NEG_") else 1.0
+    up = net_name.strip().upper()
+    sign = -1.0 if up.startswith("-") or up.startswith("NEG") or re.search(r"_-?\d", up) and "- " in up else 1.0
+    if up.startswith("-") or up.startswith("NEG"):
+        sign = -1.0
     for pattern, parser in _POWER_VOLTAGE_PATTERNS:
         match = pattern.search(net_name)
         if match:

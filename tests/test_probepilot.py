@@ -17,7 +17,7 @@ from probepilot.agent.keystore import get_public_llm_status, mask_key, save_vend
 from probepilot.agent.providers import list_supported_vendors
 from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
 from probepilot.desktop.server import create_server
-from probepilot.eda.parser import build_board_ir_from_live_dump, parse_eprj3, parse_epro
+from probepilot.eda.parser import _extract_voltage, build_board_ir_from_live_dump, parse_eprj3, parse_epro
 from probepilot.hil.evaluator import evaluate_dmm_reading, evaluate_scope_metrics
 from probepilot.hil.models import DmmReading
 from probepilot.hil.replay import load_replay_fixture
@@ -107,6 +107,22 @@ class TestProbePilotCore(unittest.TestCase):
         chk = evaluate_dmm_reading(short_r, {"metric": "resistance_ohm", "min": 20.0, "unit": "Ω"}, "STEP_01")
         self.assertFalse(chk.passed)
         self.assertEqual(chk.verdict, "short_circuit")
+
+        # Power-prefixed rail extraction (VIN15V, VCC3V3, NEG12V) & no blind pass on unknown nominal
+        self.assertEqual(_extract_voltage("VIN15V"), 15.0)
+        self.assertEqual(_extract_voltage("VCC3V3"), 3.3)
+        self.assertEqual(_extract_voltage("VDD1V8"), 1.8)
+        self.assertEqual(_extract_voltage("-6V"), -6.0)
+        self.assertEqual(_extract_voltage("NEG12V"), -12.0)
+
+        neg_r = DmmReading("UNI-T UT61E+", "DCV", -4.997, "V", "-4.997", source="live")
+        chk_rev15 = evaluate_dmm_reading(neg_r, {"metric": "dc_voltage_v", "nominal": 15.0, "min": 14.1, "max": 15.9, "unit": "V"}, "STEP_08")
+        self.assertFalse(chk_rev15.passed)
+        self.assertEqual(chk_rev15.verdict, "reverse_polarity")
+
+        chk_unknown = evaluate_dmm_reading(neg_r, {"metric": "dc_voltage_v", "unit": "V"}, "STEP_UNK")
+        self.assertFalse(chk_unknown.passed)
+        self.assertEqual(chk_unknown.verdict, "warning")
 
     def test_mcu_control_and_visual_mismatch_diagnosis(self) -> None:
         r1 = control_mcu_led("stm32", "PC13", mode="blink", freq_hz=1.0, active_level="low")

@@ -203,6 +203,19 @@ def evaluate_dmm_reading(
             ],
         )
 
+    if nominal is None and vmin is None and vmax is None:
+        return MeasurementCheck(
+            step_id=step_id,
+            verdict="warning",
+            passed=False,
+            severity="warning",
+            headline=f"⚠️ 未识别该网络标称电压（实测 {volts:+.3f}V），请人工核对或点击「🤖 问AI」确认预期值",
+            detail="缺少标称电压上下限边界时，严禁盲目判定通过，避免漏报欠压或极性反接风险。",
+            measured=measured,
+            expected=expected,
+            next_actions=["核对该网络原理图标称电压，或点击「🤖 问AI」结合器件手册核验实测值是否正常。"],
+        )
+
     return MeasurementCheck(
         step_id=step_id,
         verdict="pass",
