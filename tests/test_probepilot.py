@@ -273,6 +273,85 @@ class TestProbePilotCore(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_eext_bridge_api_cors_and_package(self) -> None:
+        import zipfile
+
+        # 1. Verify packaged EasyEDA Pro .eext archive
+        eext = REPO_ROOT / "extension" / "dist" / "probepilot-bridge.eext"
+        self.assertTrue(eext.is_file(), "probepilot-bridge.eext should be built")
+        with zipfile.ZipFile(eext) as zf:
+            names = set(zf.namelist())
+            self.assertTrue({"extension.json", "dist/index.js", "iframe/panel.html", "images/logo.png"}.issubset(names))
+            manifest = json.loads(zf.read("extension.json").decode("utf-8"))
+            self.assertEqual(len(manifest["uuid"]), 32)
+            self.assertIn("edaEsbuildExportName", zf.read("dist/index.js").decode("utf-8"))
+
+        # 2. Verify bidirectional bridge HTTP endpoints + CORS headers
+        srv = create_server(host="127.0.0.1", port=0, workspace_root=REPO_ROOT)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            # Load a board first
+            req_load = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/project/load",
+                data=json.dumps({"path": str(CASES_DIR / "case03_ldo_power")}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req_load, timeout=8) as resp:
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+
+            # Extension health check marks bridge connected
+            with opener.open(f"http://127.0.0.1:{port}/api/bridge/health", timeout=8) as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(health["ok"])
+            self.assertTrue(health["board_loaded"])
+
+            # Highlight takes fast extension bridge path (<5ms, zero CLI spawn)
+            req_hl = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/eda/highlight",
+                data=json.dumps(
+                    {
+                        "designators": ["C2"],
+                        "red_probe": {"designator": "C2", "pad": "1", "net": "3V3", "x": 100, "y": 100},
+                        "view_mode": "3d",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req_hl, timeout=8) as resp:
+                hl = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(hl["ok"])
+            self.assertEqual(hl["result"]["via"], "eext_bridge")
+
+            # Extension polls and receives the queued command
+            with opener.open(f"http://127.0.0.1:{port}/api/bridge/poll?since=0", timeout=8) as resp:
+                polled = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(polled["has_command"])
+            self.assertEqual(polled["command"]["view_mode"], "3d")
+
+            # Reverse direction: EDA clicks a component -> ProbePilot receives UI event
+            req_sel = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/bridge/eda_selection",
+                data=json.dumps({"designator": "C2"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req_sel, timeout=8) as resp:
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+
+            with opener.open(f"http://127.0.0.1:{port}/api/bridge/ui_events?since=0", timeout=8) as resp:
+                ev = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(ev["has_event"])
+            self.assertEqual(ev["event"]["designator"], "C2")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

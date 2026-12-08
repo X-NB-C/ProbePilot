@@ -148,11 +148,114 @@
   /* CENTER PANE: Fixed Full-Height PCB Canvas (NEVER SCROLLS AWAY!) */
   .pane-center {
     flex: 1; min-width: 0; height: 100%;
-    position: relative; background: #050d0c;
+    position: relative; background: radial-gradient(circle at 50% 45%, #091817 0%, #04090c 72%, #020508 100%);
     display: flex; flex-direction: column; overflow: hidden;
   }
-  .pcb-stage { flex: 1; min-height: 0; position: relative; cursor: grab; overflow: hidden; }
-  .pcb-stage svg { width: 100%; height: 100%; display: block; }
+  .pcb-stage {
+    flex: 1; min-height: 0; position: relative; cursor: grab; overflow: hidden;
+    perspective: 1200px; perspective-origin: 50% 50%;
+  }
+  .pcb-board-3d {
+    width: 100%; height: 100%; position: relative;
+    transform-style: preserve-3d;
+    transition: transform 0.55s cubic-bezier(.22, 1, .36, 1), filter 0.45s ease;
+    will-change: transform;
+  }
+  .pcb-board-3d.dragging-3d { transition: none; }
+  .pcb-board-3d.is-3d {
+    filter: drop-shadow(0 28px 26px rgba(0, 0, 0, 0.85)) drop-shadow(0 8px 0 rgba(16, 82, 54, 0.55));
+  }
+  .pcb-board-3d svg#pcb-svg { width: 100%; height: 100%; display: block; }
+
+  /* Realistic 3D-Standing Animated Multimeter Probes Overlay */
+  .probe-layer {
+    position: absolute; inset: 0; pointer-events: none;
+    transform-style: preserve-3d; overflow: visible; z-index: 15;
+  }
+  .probe-anchor {
+    position: absolute; left: 0; top: 0; width: 0; height: 0;
+    transform-style: preserve-3d; pointer-events: none;
+    opacity: 0;
+    transition: left 0.46s cubic-bezier(.22, 1, .36, 1), top 0.46s cubic-bezier(.22, 1, .36, 1), opacity 0.22s ease;
+    will-change: left, top;
+  }
+  .probe-anchor.visible { opacity: 1; }
+  .probe-anchor.no-anim { transition: opacity 0.15s ease !important; }
+
+  .probe-contact-shadow {
+    position: absolute; left: -14px; top: -6px; width: 28px; height: 12px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.22) 55%, transparent 75%);
+    transform: translateZ(1px);
+    transition: transform 0.25s ease, opacity 0.25s ease;
+  }
+  .probe-contact-spark {
+    position: absolute; left: -18px; top: -18px; width: 36px; height: 36px;
+    border-radius: 50%; opacity: 0; pointer-events: none;
+    transform: translateZ(2px) scale(0.3);
+  }
+  .probe-contact-spark.red {
+    border: 2.5px solid #ff5a5f;
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.9), inset 0 0 8px rgba(254, 202, 202, 0.7);
+  }
+  .probe-contact-spark.blk {
+    border: 2.5px solid #38bdf8;
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.9), inset 0 0 8px rgba(186, 230, 253, 0.7);
+  }
+  @keyframes probeSparkPop {
+    0% { opacity: 0.95; transform: translateZ(2px) scale(0.25); }
+    65% { opacity: 0.65; transform: translateZ(2px) scale(1.15); }
+    100% { opacity: 0; transform: translateZ(2px) scale(1.65); }
+  }
+  .probe-contact-spark.pop { animation: probeSparkPop 0.62s cubic-bezier(.16, 1, .3, 1) forwards; }
+
+  .probe-stander {
+    position: absolute; left: 0; top: 0; width: 0; height: 0;
+    transform-style: preserve-3d;
+    transition: transform 0.55s cubic-bezier(.22, 1, .36, 1);
+  }
+  .pcb-board-3d.dragging-3d .probe-stander { transition: none; }
+
+  .probe-body-wrap {
+    position: absolute; left: -36px; top: -156px; width: 72px; height: 156px;
+    transform-origin: 36px 156px;
+    transition: transform 0.42s cubic-bezier(.22, 1, .36, 1);
+    filter: drop-shadow(3px 8px 6px rgba(0, 0, 0, 0.65));
+  }
+  @keyframes probeTouchdown {
+    0%   { transform: translateY(-28px) scale(1.06); }
+    58%  { transform: translateY(2px) scale(0.98); }
+    78%  { transform: translateY(-4px) scale(1.01); }
+    100% { transform: translateY(0px) scale(1); }
+  }
+  .probe-drop-anim { width: 100%; height: 100%; }
+  .probe-drop-anim.touchdown { animation: probeTouchdown 0.52s cubic-bezier(.22, 1, .36, 1); }
+
+  .probe-tip-badge {
+    position: absolute; left: 16px; top: -46px;
+    white-space: nowrap; pointer-events: none;
+    background: rgba(8, 15, 29, 0.92); backdrop-filter: blur(8px);
+    border-radius: 8px; padding: 4px 8px;
+    font-family: "Consolas", "Segoe UI", monospace;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
+    display: flex; flex-direction: column; gap: 1px;
+    transform: translateZ(18px);
+  }
+  .probe-tip-badge.red { border: 1.5px solid rgba(239, 68, 68, 0.85); }
+  .probe-tip-badge.blk { border: 1.5px solid rgba(56, 189, 248, 0.78); left: auto; right: 16px; top: -34px; }
+  .probe-badge-pin { font-size: 11px; font-weight: 800; color: #f8fafc; }
+  .probe-badge-val { font-size: 12px; font-weight: 800; color: #4ade80; }
+  .probe-badge-val.danger { color: #f87171; }
+  .probe-badge-sub { font-size: 10px; color: #94a3b8; }
+
+  .hud-3d-hint {
+    position: absolute; top: 54px; left: 10px; z-index: 20;
+    background: rgba(11, 18, 32, 0.86); backdrop-filter: blur(8px);
+    border: 1px solid rgba(34, 197, 94, 0.42); border-radius: 8px;
+    padding: 4px 9px; font-size: 11px; color: #86efac;
+    display: none; align-items: center; gap: 8px;
+  }
+  .hud-3d-hint.open { display: inline-flex; }
 
   /* Floating Glass HUD Overlays on Canvas */
   .hud-top {
@@ -410,19 +513,133 @@
       <div class="hud-group">
         <button class="btn icon-only" onclick="captureRealEdaImage(false)" title="同步原版嘉立创EDA 1:1 渲染实图">🖼 实图</button>
         <button class="btn icon-only" onclick="togglePcbRenderMode()" title="在原版实图与矢量走线图之间切换">📐 矢量</button>
-        <button class="btn icon-only" onclick="resetPcbZoom()" title="重置画布缩放与居中">↺</button>
+        <button class="btn icon-only" id="btn-board-3d" onclick="toggleBoard3dMode()" title="切换主画布 2D 平面 / 3D 立体斜视台面（红黑表笔立在板卡焊盘上！）">🧊 3D立体</button>
+        <button class="btn green icon-only" id="btn-probes-toggle" onclick="toggleProbesVisible()" title="显示或隐藏红/黑动画万用表表笔">🖊 表笔</button>
+        <button class="btn icon-only" onclick="resetPcbZoom()" title="重置画布缩放、居中与3D倾角">↺</button>
       </div>
       <div class="hud-group">
         <label style="font-size:11px;color:#86efac;cursor:pointer;display:inline-flex;align-items:center;gap:4px;" title="点击左侧步骤时自动在原版嘉立创EDA放大并高亮焊盘">
           <input type="checkbox" id="chk-auto-eda" checked /> 自动联动EDA
         </label>
-        <button class="btn icon-only" id="btn-eda-3d-mode" onclick="toggleEda3dMode()" title="切换联动原版嘉立创EDA的 2D 焊盘红圈模式 或 3D WebGPU 视角飞抵模式">🧊 2D模式</button>
+        <button class="btn icon-only" id="btn-eda-3d-mode" onclick="toggleEda3dMode()" title="切换联动原版嘉立创EDA的 2D 焊盘红圈模式 或 3D 视角飞抵模式">EDA:2D</button>
         <button class="btn primary icon-only" onclick="highlightInEda(true)" title="立即在原版嘉立创EDA定位当前测点">📌 定位EDA</button>
       </div>
     </div>
 
+    <div class="hud-3d-hint" id="hud-3d-hint">
+      <span>🧊 3D 立体台面 · 右键拖动可自由旋转倾角</span>
+      <button class="btn icon-only" style="padding:2px 6px;font-size:10px;" onclick="resetBoard3dAngle()">复位视角</button>
+    </div>
+
     <div class="pcb-stage" id="pcb-wrap">
-      <svg id="pcb-svg" viewBox="0 0 900 600"></svg>
+      <div class="pcb-board-3d" id="pcb-board-3d">
+        <svg id="pcb-svg" viewBox="0 0 900 600"></svg>
+        <div class="probe-layer" id="probe-layer">
+          <!-- BLACK PROBE (GND / Reference) -->
+          <div class="probe-anchor" id="probe-black">
+            <div class="probe-contact-shadow"></div>
+            <div class="probe-contact-spark blk" id="probe-spark-blk"></div>
+            <div class="probe-stander" id="probe-stander-blk">
+              <div class="probe-body-wrap" id="probe-body-blk">
+                <div class="probe-drop-anim" id="probe-drop-blk">
+                  <svg viewBox="0 0 72 156" width="72" height="156" style="overflow:visible;">
+                    <defs>
+                      <linearGradient id="metalTipB" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#94a3b8"/>
+                        <stop offset="45%" stop-color="#f8fafc"/>
+                        <stop offset="100%" stop-color="#475569"/>
+                      </linearGradient>
+                      <linearGradient id="blkHandle" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#0f172a"/>
+                        <stop offset="32%" stop-color="#475569"/>
+                        <stop offset="70%" stop-color="#1e293b"/>
+                        <stop offset="100%" stop-color="#090f1a"/>
+                      </linearGradient>
+                    </defs>
+                    <!-- Flexible silicone cable tail -->
+                    <path d="M 36 16 C 36 4, 24 -8, 12 -14" fill="none" stroke="#1e293b" stroke-width="5.5" stroke-linecap="round"/>
+                    <path d="M 36 16 C 36 4, 24 -8, 12 -14" fill="none" stroke="#38bdf8" stroke-width="1.2" stroke-opacity="0.45" stroke-linecap="round"/>
+                    <!-- Strain relief boot -->
+                    <rect x="30" y="14" width="12" height="16" rx="4" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+                    <!-- Main insulated handle -->
+                    <path d="M 27 28 L 45 28 L 47 92 L 25 92 Z" fill="url(#blkHandle)" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1"/>
+                    <!-- Grip ribs -->
+                    <rect x="26" y="42" width="20" height="3.2" rx="1.5" fill="#020617" opacity="0.65"/>
+                    <rect x="26" y="50" width="20" height="3.2" rx="1.5" fill="#020617" opacity="0.65"/>
+                    <rect x="26" y="58" width="20" height="3.2" rx="1.5" fill="#020617" opacity="0.65"/>
+                    <rect x="26" y="66" width="20" height="3.2" rx="1.5" fill="#020617" opacity="0.65"/>
+                    <!-- Cyan/COM accent ring -->
+                    <rect x="25.5" y="76" width="21" height="4.5" rx="1.5" fill="#0ea5e9" opacity="0.9"/>
+                    <!-- Finger guard flange -->
+                    <rect x="20" y="90" width="32" height="8" rx="4" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+                    <!-- Lower insulated collar -->
+                    <path d="M 29 98 L 43 98 L 40 120 L 32 120 Z" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+                    <!-- Stainless steel tapered needle tip ending at exact (36, 156) -->
+                    <polygon points="33.2,120 38.8,120 37.1,148 36,156 34.9,148" fill="url(#metalTipB)"/>
+                    <circle cx="36" cy="155" r="2.2" fill="#7dd3fc" opacity="0.9"/>
+                  </svg>
+                </div>
+              </div>
+              <div class="probe-tip-badge blk" id="probe-badge-blk">
+                <span class="probe-badge-pin" id="probe-blk-pin">⚫ GND</span>
+                <span class="probe-badge-sub" id="probe-blk-net">参考地</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- RED PROBE (Active Signal / Measurement) -->
+          <div class="probe-anchor" id="probe-red">
+            <div class="probe-contact-shadow"></div>
+            <div class="probe-contact-spark red" id="probe-spark-red"></div>
+            <div class="probe-stander" id="probe-stander-red">
+              <div class="probe-body-wrap" id="probe-body-red">
+                <div class="probe-drop-anim" id="probe-drop-red">
+                  <svg viewBox="0 0 72 156" width="72" height="156" style="overflow:visible;">
+                    <defs>
+                      <linearGradient id="metalTipR" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#cbd5e1"/>
+                        <stop offset="45%" stop-color="#ffffff"/>
+                        <stop offset="100%" stop-color="#64748b"/>
+                      </linearGradient>
+                      <linearGradient id="redHandle" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#991b1b"/>
+                        <stop offset="32%" stop-color="#f87171"/>
+                        <stop offset="68%" stop-color="#dc2626"/>
+                        <stop offset="100%" stop-color="#7f1d1d"/>
+                      </linearGradient>
+                    </defs>
+                    <!-- Flexible red silicone cable tail -->
+                    <path d="M 36 16 C 36 4, 48 -8, 60 -14" fill="none" stroke="#dc2626" stroke-width="5.5" stroke-linecap="round"/>
+                    <path d="M 36 16 C 36 4, 48 -8, 60 -14" fill="none" stroke="#fca5a5" stroke-width="1.2" stroke-opacity="0.55" stroke-linecap="round"/>
+                    <!-- Strain relief boot -->
+                    <rect x="30" y="14" width="12" height="16" rx="4" fill="#991b1b" stroke="#f87171" stroke-width="1"/>
+                    <!-- Main red ergonomic handle -->
+                    <path d="M 27 28 L 45 28 L 47 92 L 25 92 Z" fill="url(#redHandle)" stroke="#fca5a5" stroke-opacity="0.4" stroke-width="1"/>
+                    <!-- Anti-slip rubber grip ribs -->
+                    <rect x="26" y="42" width="20" height="3.2" rx="1.5" fill="#450a0a" opacity="0.6"/>
+                    <rect x="26" y="50" width="20" height="3.2" rx="1.5" fill="#450a0a" opacity="0.6"/>
+                    <rect x="26" y="58" width="20" height="3.2" rx="1.5" fill="#450a0a" opacity="0.6"/>
+                    <rect x="26" y="66" width="20" height="3.2" rx="1.5" fill="#450a0a" opacity="0.6"/>
+                    <!-- Plus / CAT III stripe -->
+                    <rect x="25.5" y="76" width="21" height="4.5" rx="1.5" fill="#fef08a" opacity="0.9"/>
+                    <!-- Finger guard flange -->
+                    <rect x="20" y="90" width="32" height="8" rx="4" fill="#b91c1c" stroke="#fca5a5" stroke-width="1.2"/>
+                    <!-- Lower insulated collar -->
+                    <path d="M 29 98 L 43 98 L 40 120 L 32 120 Z" fill="#991b1b" stroke="#f87171" stroke-width="1"/>
+                    <!-- Stainless steel tapered needle tip ending at exact (36, 156) -->
+                    <polygon points="33.2,120 38.8,120 37.1,148 36,156 34.9,148" fill="url(#metalTipR)"/>
+                    <circle cx="36" cy="155" r="2.4" fill="#fde047" opacity="0.95"/>
+                  </svg>
+                </div>
+              </div>
+              <div class="probe-tip-badge red" id="probe-badge-red">
+                <span class="probe-badge-pin" id="probe-red-pin">🔴 测点</span>
+                <span class="probe-badge-val" id="probe-red-val">等待读数</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="hud-bottom">
@@ -638,6 +855,7 @@
 const appState = {
   loaded: null,
   selectedStepIdx: 0,
+  activeStepOverride: null,
   stepStatuses: {},
   highlightFaults: [],
   builtinCases: {},
@@ -652,6 +870,13 @@ const appState = {
   zoom: 1.0,
   panX: 0,
   panY: 0,
+  board3d: false,
+  boardPitch: 46,
+  boardYaw: -14,
+  showProbes: true,
+  lastProbeKey: '',
+  latestDmmText: '',
+  latestDmmDanger: false,
   chatHistory: [],
   activeVendor: 'offline',
   eda3dMode: false,
@@ -930,6 +1155,8 @@ async function loadProjectPath(path) {
 function applyLoadedBoard(data) {
   appState.loaded = data;
   appState.selectedStepIdx = 0;
+  appState.activeStepOverride = null;
+  appState.lastProbeKey = '';
   appState.stepStatuses = {};
   appState.highlightFaults = [];
   appState.realPcbImage = null;
@@ -981,14 +1208,21 @@ function renderStepsList() {
   });
 }
 
+function getCurrentDisplayStep() {
+  if (appState.activeStepOverride) return appState.activeStepOverride;
+  if (!appState.loaded || !appState.loaded.plan.steps.length) return null;
+  return appState.loaded.plan.steps[appState.selectedStepIdx];
+}
+
 function selectStep(idx, triggerEda = true) {
   if (!appState.loaded || !appState.loaded.plan.steps.length) return;
   appState.selectedStepIdx = idx;
+  appState.activeStepOverride = null;
   appState.highlightFaults = [];
   document.getElementById('lbl-hl-wrap').style.display = 'none';
   const step = appState.loaded.plan.steps[idx];
   renderStepsList();
-  renderPcbSvg(step);
+  renderPcbSvg(step, false);
 
   const redTxt = step.red_probe ? `${step.red_probe.designator}.${step.red_probe.pad || '1'} (${step.red_probe.net})` : '-';
   const blkTxt = step.black_probe ? `${step.black_probe.designator}.${step.black_probe.pad || '1'} (${step.black_probe.net})` : 'GND';
@@ -1009,14 +1243,183 @@ function selectStep(idx, triggerEda = true) {
   }
 }
 
-// --- PCB Canvas Render + Zoom/Pan ---
+// --- PCB Canvas Render + 2.5D/3D Perspective + Animated Multimeter Probes ---
+function applyBoard3dTransform(dragging3d = false) {
+  const board = document.getElementById('pcb-board-3d');
+  const stRed = document.getElementById('probe-stander-red');
+  const stBlk = document.getElementById('probe-stander-blk');
+  if (!board) return;
+  board.classList.toggle('dragging-3d', dragging3d);
+  board.classList.toggle('is-3d', appState.board3d);
+  if (appState.board3d) {
+    const p = appState.boardPitch;
+    const y = appState.boardYaw;
+    board.style.transform = `rotateX(${p}deg) rotateZ(${y}deg) scale(0.90)`;
+    // Counter-rotate both probes so they stand upright in 3D space touching down onto the tilted PCB pads!
+    const counter = `rotateZ(${-y}deg) rotateX(${-p}deg)`;
+    if (stRed) stRed.style.transform = counter;
+    if (stBlk) stBlk.style.transform = counter;
+  } else {
+    board.style.transform = 'none';
+    if (stRed) stRed.style.transform = 'none';
+    if (stBlk) stBlk.style.transform = 'none';
+  }
+}
+
+function toggleBoard3dMode() {
+  appState.board3d = !appState.board3d;
+  const btn = document.getElementById('btn-board-3d');
+  const hint = document.getElementById('hud-3d-hint');
+  if (appState.board3d) {
+    btn.textContent = '🧊 3D立体';
+    btn.className = 'btn green icon-only';
+    hint.classList.add('open');
+  } else {
+    btn.textContent = '🧊 3D立体';
+    btn.className = 'btn icon-only';
+    hint.classList.remove('open');
+  }
+  applyBoard3dTransform(false);
+}
+
+function resetBoard3dAngle() {
+  appState.boardPitch = 46;
+  appState.boardYaw = -14;
+  applyBoard3dTransform(false);
+}
+
+function toggleProbesVisible() {
+  appState.showProbes = !appState.showProbes;
+  const btn = document.getElementById('btn-probes-toggle');
+  btn.className = appState.showProbes ? 'btn green icon-only' : 'btn icon-only';
+  if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
+}
+
+function triggerProbeTouchdown(dropId, sparkId) {
+  const dropEl = document.getElementById(dropId);
+  const sparkEl = document.getElementById(sparkId);
+  if (dropEl) {
+    dropEl.classList.remove('touchdown');
+    void dropEl.offsetWidth;
+    dropEl.classList.add('touchdown');
+  }
+  if (sparkEl) {
+    sparkEl.classList.remove('pop');
+    void sparkEl.offsetWidth;
+    sparkEl.classList.add('pop');
+  }
+}
+
+function updateProbeLiveReadout(text, isDanger = false) {
+  appState.latestDmmText = text || '';
+  appState.latestDmmDanger = Boolean(isDanger);
+  const valEl = document.getElementById('probe-red-val');
+  if (!valEl) return;
+  if (appState.latestDmmText) {
+    valEl.textContent = appState.latestDmmText;
+    valEl.className = 'probe-badge-val' + (appState.latestDmmDanger ? ' danger' : '');
+  } else {
+    const step = getCurrentDisplayStep();
+    const exp = step && step.expected ? step.expected : {};
+    valEl.textContent = exp.nominal !== undefined ? `目标 ${exp.nominal}V` : (exp.min ? `目标 >${exp.min}${exp.unit || ''}` : '就绪');
+    valEl.className = 'probe-badge-val';
+  }
+}
+
+function updateAnimatedProbes(step, vx, vy, vw, vh, W, H, tx, ty, instant = false) {
+  const redEl = document.getElementById('probe-red');
+  const blkEl = document.getElementById('probe-black');
+  if (!redEl || !blkEl) return;
+  if (!appState.showProbes || !step) {
+    redEl.classList.remove('visible');
+    blkEl.classList.remove('visible');
+    return;
+  }
+
+  const hasRed = Boolean(step.red_probe && Number.isFinite(step.red_probe.x) && Number.isFinite(step.red_probe.y));
+  const hasBlk = Boolean(step.black_probe && Number.isFinite(step.black_probe.x) && Number.isFinite(step.black_probe.y));
+
+  let rDomX = 0, rDomY = 0, bDomX = 0, bDomY = 0;
+  if (hasRed) {
+    const rx = tx(step.red_probe.x), ry = ty(step.red_probe.y);
+    rDomX = ((rx - vx) / vw) * W;
+    rDomY = ((ry - vy) / vh) * H;
+  }
+  if (hasBlk) {
+    const bx = tx(step.black_probe.x), by = ty(step.black_probe.y);
+    bDomX = ((bx - vx) / vw) * W;
+    bDomY = ((by - vy) / vh) * H;
+  }
+
+  // Smart outward probe angles so red & black handles NEVER collide or obscure the pads!
+  let redAngle = 24;
+  let blkAngle = -24;
+  if (hasRed && hasBlk) {
+    const dx = rDomX - bDomX;
+    if (dx < -4) {
+      // Red pad is to the LEFT of Black pad -> fan Red left, Black right
+      redAngle = -26;
+      blkAngle = 26;
+    } else {
+      // Default: Red on right/same -> fan Red right, Black left
+      redAngle = 26;
+      blkAngle = -26;
+    }
+  }
+
+  const probeKey = `${hasRed ? (step.red_probe.designator + '.' + (step.red_probe.pad || '1')) : ''}|${hasBlk ? (step.black_probe.designator + '.' + (step.black_probe.pad || '1')) : ''}`;
+  const isNewTarget = !instant && probeKey !== appState.lastProbeKey;
+  if (probeKey) appState.lastProbeKey = probeKey;
+
+  redEl.classList.toggle('no-anim', instant);
+  blkEl.classList.toggle('no-anim', instant);
+
+  if (hasRed) {
+    redEl.style.left = rDomX.toFixed(1) + 'px';
+    redEl.style.top = rDomY.toFixed(1) + 'px';
+    redEl.classList.add('visible');
+    const bodyR = document.getElementById('probe-body-red');
+    if (bodyR) bodyR.style.transform = `rotate(${redAngle}deg)`;
+    const pinLbl = `${step.red_probe.designator}.${step.red_probe.pad || '1'}${step.red_probe.net ? ' · ' + step.red_probe.net : ''}`;
+    document.getElementById('probe-red-pin').textContent = '🔴 ' + pinLbl;
+    const badgeR = document.getElementById('probe-badge-red');
+    if (badgeR) {
+      badgeR.style.left = redAngle >= 0 ? '18px' : 'auto';
+      badgeR.style.right = redAngle < 0 ? '18px' : 'auto';
+    }
+    updateProbeLiveReadout(appState.latestDmmText, appState.latestDmmDanger);
+    if (isNewTarget) setTimeout(() => triggerProbeTouchdown('probe-drop-red', 'probe-spark-red'), 160);
+  } else {
+    redEl.classList.remove('visible');
+  }
+
+  if (hasBlk) {
+    blkEl.style.left = bDomX.toFixed(1) + 'px';
+    blkEl.style.top = bDomY.toFixed(1) + 'px';
+    blkEl.classList.add('visible');
+    const bodyB = document.getElementById('probe-body-blk');
+    if (bodyB) bodyB.style.transform = `rotate(${blkAngle}deg)`;
+    document.getElementById('probe-blk-pin').textContent = `⚫ ${step.black_probe.designator}.${step.black_probe.pad || '1'}`;
+    document.getElementById('probe-blk-net').textContent = step.black_probe.net || 'GND';
+    const badgeB = document.getElementById('probe-badge-blk');
+    if (badgeB) {
+      badgeB.style.left = blkAngle >= 0 ? '18px' : 'auto';
+      badgeB.style.right = blkAngle < 0 ? '18px' : 'auto';
+    }
+    if (isNewTarget) setTimeout(() => triggerProbeTouchdown('probe-drop-blk', 'probe-spark-blk'), 80);
+  } else {
+    blkEl.classList.remove('visible');
+  }
+}
+
 function togglePcbRenderMode() {
   appState.preferRealImage = !appState.preferRealImage;
-  if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+  if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
 }
 function resetPcbZoom() {
   appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
-  if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+  if (appState.board3d) resetBoard3dAngle();
+  if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
 }
 async function captureRealEdaImage(silent = false) {
   if (!appState.loaded) return;
@@ -1026,17 +1429,18 @@ async function captureRealEdaImage(silent = false) {
     appState.realPcbImage = { data_url: res.data_url, bounds: res.bounds };
     appState.preferRealImage = true;
     document.getElementById('lbl-eda-sync').textContent = '✅ 1:1 实图';
-    renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+    renderPcbSvg(getCurrentDisplayStep(), true);
   } else {
     document.getElementById('lbl-eda-sync').textContent = '矢量图';
     if (!silent) alert(res.reason || '未获取到EDA画布图像');
   }
 }
 
-function renderPcbSvg(step) {
+function renderPcbSvg(step, instantProbes = false) {
   const svg = document.getElementById('pcb-svg');
   const wrap = document.getElementById('pcb-wrap');
   const d = appState.loaded;
+  if (!d) return;
   const rect = wrap ? wrap.getBoundingClientRect() : null;
   const W = Math.max(Math.round((rect && rect.width) || 900), 320);
   const H = Math.max(Math.round((rect && rect.height) || 600), 240);
@@ -1123,29 +1527,56 @@ function renderPcbSvg(step) {
   }
 
   const vw = W / appState.zoom, vh = H / appState.zoom;
-  svg.setAttribute('viewBox', `${((W-vw)/2 - appState.panX).toFixed(1)} ${((H-vh)/2 - appState.panY).toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
+  const vx = (W - vw) / 2 - appState.panX;
+  const vy = (H - vh) / 2 - appState.panY;
+  svg.setAttribute('viewBox', `${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
   svg.innerHTML = inner;
+
+  updateAnimatedProbes(step, vx, vy, vw, vh, W, H, tx, ty, instantProbes);
 }
 
 (function bindPcbZoomPan() {
-  let dragging = false, lx = 0, ly = 0;
+  let dragMode = null, lx = 0, ly = 0; // 'pan' | 'orbit3d'
   window.addEventListener('DOMContentLoaded', () => {
     const wrap = document.getElementById('pcb-wrap');
+    wrap.addEventListener('contextmenu', (e) => {
+      if (appState.board3d) e.preventDefault();
+    });
     wrap.addEventListener('wheel', (e) => {
       if (!appState.loaded) return;
       e.preventDefault();
       appState.zoom = Math.max(0.6, Math.min(12.0, appState.zoom * (e.deltaY < 0 ? 1.18 : 0.85)));
-      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+      renderPcbSvg(getCurrentDisplayStep(), true);
     }, { passive: false });
-    wrap.addEventListener('mousedown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; wrap.style.cursor = 'grabbing'; });
-    window.addEventListener('mousemove', (e) => {
-      if (!dragging || !appState.loaded) return;
-      appState.panX += (e.clientX - lx) / appState.zoom;
-      appState.panY += (e.clientY - ly) / appState.zoom;
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.button === 2 && appState.board3d) {
+        dragMode = 'orbit3d';
+        wrap.style.cursor = 'move';
+      } else if (e.button === 0) {
+        dragMode = 'pan';
+        wrap.style.cursor = 'grabbing';
+      }
       lx = e.clientX; ly = e.clientY;
-      renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
     });
-    window.addEventListener('mouseup', () => { if (dragging) { dragging = false; wrap.style.cursor = 'grab'; } });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragMode || !appState.loaded) return;
+      const dx = e.clientX - lx;
+      const dy = e.clientY - ly;
+      lx = e.clientX; ly = e.clientY;
+      if (dragMode === 'orbit3d') {
+        appState.boardYaw = Math.max(-55, Math.min(55, appState.boardYaw + dx * 0.32));
+        appState.boardPitch = Math.max(16, Math.min(68, appState.boardPitch - dy * 0.28));
+        applyBoard3dTransform(true);
+      } else {
+        appState.panX += dx / appState.zoom;
+        appState.panY += dy / appState.zoom;
+        renderPcbSvg(getCurrentDisplayStep(), true);
+      }
+    });
+    window.addEventListener('mouseup', () => {
+      if (dragMode === 'orbit3d') applyBoard3dTransform(false);
+      if (dragMode) { dragMode = null; wrap.style.cursor = 'grab'; }
+    });
   });
 })();
 
@@ -1153,10 +1584,10 @@ function toggleEda3dMode() {
   appState.eda3dMode = !appState.eda3dMode;
   const btn = document.getElementById('btn-eda-3d-mode');
   if (appState.eda3dMode) {
-    btn.textContent = '🧊 3D联动中';
+    btn.textContent = 'EDA:3D';
     btn.className = 'btn green icon-only';
   } else {
-    btn.textContent = '🧊 2D模式';
+    btn.textContent = 'EDA:2D';
     btn.className = 'btn icon-only';
   }
   if (appState.loaded) highlightInEda(false);
@@ -1174,15 +1605,17 @@ async function highlightInEda(showPopup = true) {
     red_probe: step.red_probe || null,
     black_probe: step.black_probe || null,
     view_mode: vm,
+    step_index: appState.selectedStepIdx,
   });
   if (res.ok && res.result && res.result.ok) {
     appState.edaConnected = true;
     const v = res.result.value || {};
+    const fast = res.result.via === 'eext_bridge' ? '⚡插件' : '';
     if (vm === '3d') {
       const side = v.layer === 2 ? '底层' : '顶层';
-      lbl.textContent = `🧊 3D已飞抵 ${v.redPin ? (v.redPin.designator + '.' + v.redPin.padNumber) : des[0]} (${side})`;
+      lbl.textContent = `🧊 ${fast}3D飞抵 ${v.redPin ? (v.redPin.designator + '.' + v.redPin.padNumber) : des[0]} (${side})`;
     } else {
-      lbl.textContent = v.redPin ? `✅ 2D已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
+      lbl.textContent = v.redPin ? `✅ ${fast}2D已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
     }
   } else {
     const msg = (res.result && (res.result.reason || (res.result.value && res.result.value.reason))) || res.error || '离线';
@@ -1204,7 +1637,8 @@ async function pollLiveLcdTick() {
     document.getElementById('lcd-inst').textContent = `UT61E+ ● ${now}`;
     document.getElementById('lcd-mode').textContent = `${r.mode} ${r.range_label || ''}`;
     const valEl = document.getElementById('lcd-val');
-    valEl.textContent = r.overload ? `OL ${r.unit}` : `${r.display_raw} ${r.unit}`;
+    const dispTxt = r.overload ? `OL ${r.unit}` : `${r.display_raw} ${r.unit}`;
+    valEl.textContent = dispTxt;
 
     if (appState.loaded && appState.loaded.plan.steps.length) {
       const step = appState.loaded.plan.steps[appState.selectedStepIdx];
@@ -1215,15 +1649,18 @@ async function pollLiveLcdTick() {
         if (exp.nominal !== undefined && exp.nominal > 0.5 && volts < -0.3) {
           valEl.className = 'lcd-val danger';
           document.getElementById('lcd-sub').textContent = `⚠️ 防接反告警！预期 +${exp.nominal}V`;
+          updateProbeLiveReadout(`⚠️ ${dispTxt}`, true);
           return;
         }
         if (exp.min !== undefined && exp.max !== undefined && volts >= exp.min && volts <= exp.max) {
           valEl.className = 'lcd-val';
           document.getElementById('lcd-sub').textContent = `✅ 实时达标 (${exp.min}~${exp.max}V)`;
+          updateProbeLiveReadout(`✅ ${dispTxt}`, false);
           return;
         }
         valEl.className = 'lcd-val';
         document.getElementById('lcd-sub').textContent = `目标 ${exp.nominal ?? '-'}V · 实时监测中`;
+        updateProbeLiveReadout(dispTxt, false);
         return;
       }
       if (exp.metric === 'resistance_ohm' && (r.mode === 'OHM' || r.mode === 'CONT')) {
@@ -1231,15 +1668,18 @@ async function pollLiveLcdTick() {
         if (!r.overload && ohms < (exp.min || 20)) {
           valEl.className = 'lcd-val danger';
           document.getElementById('lcd-sub').textContent = `⚠️ 短路告警！切勿上电`;
+          updateProbeLiveReadout(`🔥 ${dispTxt}`, true);
           return;
         }
         valEl.className = 'lcd-val';
         document.getElementById('lcd-sub').textContent = `✅ 冷测阻值安全`;
+        updateProbeLiveReadout(`✅ ${dispTxt}`, false);
         return;
       }
     }
     valEl.className = 'lcd-val';
     document.getElementById('lcd-sub').textContent = `实时采集 (${r.mode})`;
+    updateProbeLiveReadout(dispTxt, false);
   } finally { dmmInFlight = false; }
 }
 
@@ -1289,8 +1729,10 @@ async function simulateScenario(kind) {
 function showHilCheck(chk) {
   const m = chk.measured || {};
   const valEl = document.getElementById('lcd-val');
-  valEl.textContent = (m.vpp_mv != null) ? `Vpp ${m.vpp_mv}mV` : `${m.display_raw ?? m.value ?? '--'} ${m.unit || ''}`;
+  const txt = (m.vpp_mv != null) ? `Vpp ${m.vpp_mv}mV` : `${m.display_raw ?? m.value ?? '--'} ${m.unit || ''}`;
+  valEl.textContent = txt;
   valEl.className = 'lcd-val' + (chk.passed ? '' : ' danger');
+  updateProbeLiveReadout((chk.passed ? '✅ ' : '⚠️ ') + txt, !chk.passed);
   document.getElementById('lcd-sub').textContent = chk.headline;
   appState.stepStatuses[chk.step_id] = chk.passed ? 'pass' : 'fail';
   renderStepsList();
@@ -1498,7 +1940,13 @@ function appendChatBubble(role, text, locateTargets = [], metaText = '') {
 async function locateTargetFromChat(target) {
   if (!appState.loaded) return;
   appState.highlightFaults = [target.designator];
-  renderPcbSvg({ target_designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe });
+  appState.activeStepOverride = {
+    target_designators: [target.designator],
+    red_probe: target.red_probe,
+    black_probe: target.black_probe,
+    expected: {},
+  };
+  renderPcbSvg(appState.activeStepOverride, false);
   document.getElementById('lbl-red').textContent = `${target.designator}.${target.pad} (${target.net || '测点'})`;
   const vm = appState.eda3dMode ? '3d' : '2d';
   document.getElementById('lbl-eda-sync').textContent = vm === '3d' ? `⏳ 3D飞抵 ${target.designator}.${target.pad}...` : `⏳ 定位 ${target.designator}.${target.pad}...`;
@@ -1584,13 +2032,53 @@ async function searchSubstitutes() {
 }
 
 window.addEventListener('resize', () => {
-  if (appState.loaded) renderPcbSvg(appState.loaded.plan.steps[appState.selectedStepIdx]);
+  if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
 });
+
+let bridgeUiSeq = 0;
+let bridgePollBusy = false;
+async function pollBridgeUiEvents() {
+  if (bridgePollBusy) return;
+  bridgePollBusy = true;
+  try {
+    const res = await apiGet('/api/bridge/ui_events?since=' + bridgeUiSeq);
+    if (!res.ok) return;
+    if (res.bridge_connected) {
+      document.getElementById('dot-eda').className = 'dot ok';
+      document.getElementById('txt-eda').textContent = '🧩 插件直连';
+    }
+    if (res.has_event && res.event) {
+      bridgeUiSeq = res.seq || bridgeUiSeq;
+      const ev = res.event;
+      if (ev.type === 'select_step' && appState.loaded && typeof ev.step_index === 'number') {
+        if (ev.view_mode === '3d' && !appState.eda3dMode) toggleEda3dMode();
+        if (ev.view_mode === '2d' && appState.eda3dMode) toggleEda3dMode();
+        selectStep(ev.step_index, false);
+      } else if (ev.type === 'eda_selection' && appState.loaded && ev.red_probe) {
+        appState.highlightFaults = [ev.designator];
+        appState.activeStepOverride = {
+          target_designators: [ev.designator],
+          red_probe: ev.red_probe,
+          black_probe: ev.black_probe,
+          expected: {},
+        };
+        renderPcbSvg(appState.activeStepOverride, false);
+        document.getElementById('lbl-red').textContent = `${ev.designator}.${ev.pad || '1'} (${ev.net || 'EDA选中'})`;
+        if (ev.black_probe) {
+          document.getElementById('lbl-black').textContent = `${ev.black_probe.designator}.${ev.black_probe.pad || '1'} (${ev.black_probe.net || 'GND'})`;
+        }
+        document.getElementById('lbl-eda-sync').textContent = `🧩 EDA反选同步: ${ev.designator}`;
+      }
+    }
+  } catch (_) {
+  } finally { bridgePollBusy = false; }
+}
 
 window.addEventListener('DOMContentLoaded', async () => {
   await refreshStatus();
   if (appState.aliveEdaSessionId) await loadActiveEdaProject();
   await searchSubstitutes();
+  setInterval(pollBridgeUiEvents, 650);
 });
 </script>
 </body>

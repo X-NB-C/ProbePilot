@@ -79,7 +79,25 @@ python -m unittest discover -s tests -v
 
 ---
 
-## 4. 多模型兼容支持（计划覆盖 10+ 全球厂商）
+## 4. 可选安装：嘉立创EDA专业版官方 `.eext` 双向联动插件（强烈推荐）
+
+除了零安装的 `lceda-pro` CLI 联动外，本项目还提供可直接导入嘉立创EDA专业版的轻量扩展包 `extension/dist/probepilot-bridge.eext`，安装后获得：
+* **毫秒级 2D/3D 双向联动**：在 ProbePilot 点步骤立即驱动 EDA 2D 焊盘红青双圈高亮或 3D 视角飞抵；在 EDA 画布上点击任意器件，ProbePilot 桌面端的红黑动画表笔同步飞抵该焊盘。
+* **EDA 内置实时表笔与万用表浮窗**：无需切出嘉立创EDA，直接在 2D/3D 界面内悬浮查看红黑表笔动画落点与 UT61E+ 实时读数。
+
+**3 步安装方法：**
+1. 打开嘉立创EDA专业版 → 顶部菜单 **「高级」→「扩展管理器」** → 点击 **「导入扩展」**，选择本仓库的 `extension/dist/probepilot-bridge.eext`。
+2. 在扩展管理器中找到 **「ProbePilot 智测领航」**，勾选开启 **「外部交互权限」**（用于连接本机 `127.0.0.1:8765`）。
+3. 顶部菜单栏将出现 **「ProbePilot 智测领航」**，点击 **「🔴 打开实时表笔联调浮窗」** 或 **「⚡ 开启 / 关闭双向实时联动」** 即可体验！
+
+如需自行重新打包 `.eext`：
+```bash
+python extension/probepilot-bridge/build_eext.py
+```
+
+---
+
+## 5. 多模型兼容支持（计划覆盖 10+ 全球厂商）
 
 ProbePilot 内置零外部 SDK 依赖的统一多模型适配层（`src/probepilot/agent/providers.py`），支持同一版本代码在同一 Replay 套件上横向实测以下厂商：
 * DeepSeek (`DEEPSEEK_API_KEY`)
@@ -101,7 +119,7 @@ python -m probepilot bench --vendors offline,deepseek,qwen,glm --cases cases --o
 
 ---
 
-## 5. 文档导航
+## 6. 文档导航
 
 * [量化验收标准与自检表 (docs/ACCEPTANCE.md)](docs/ACCEPTANCE.md)
 * [系统架构与数据契约 (docs/ARCHITECTURE.md)](docs/ARCHITECTURE.md)

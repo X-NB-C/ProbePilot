@@ -1,0 +1,104 @@
+{
+  "name": "probepilot-bridge",
+  "uuid": "7c4e91f0a2b84d658c3e1b9a4f7d20e6",
+  "displayName": "ProbePilot 智测领航 · 实时表笔与AI硬件联调",
+  "description": "打通嘉立创EDA专业版与 ProbePilot 桌面端：毫秒级 2D 焊盘红青双圈高亮、3D 视角飞抵、内置红黑动画表笔与 UT61E+ 万用表实时读数浮窗，以及画布点击双向联动。",
+  "version": "0.2.0",
+  "publisher": "X-NB-C",
+  "engines": {
+    "eda": "^2.2.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "extension-store",
+    "url": "https://github.com/X-NB-C/ProbePilot"
+  },
+  "categories": "PCB",
+  "keywords": ["ProbePilot", "AI", "Debug", "Multimeter", "UT61E+", "3D", "PCB"],
+  "images": {
+    "logo": "./images/logo.png"
+  },
+  "activationEvents": {},
+  "entry": "./dist/index",
+  "headerMenus": {
+    "home": [
+      {
+        "id": "probepilot_home_menu",
+        "title": "ProbePilot 智测领航",
+        "menuItems": [
+          {
+            "id": "pp_home_panel",
+            "title": "🔴 打开实时表笔联调浮窗",
+            "registerFn": "openProbePanel"
+          },
+          {
+            "id": "pp_home_sync",
+            "title": "⚡ 开启 / 关闭双向实时联动",
+            "registerFn": "toggleBridgeSync"
+          },
+          {
+            "id": "pp_home_check",
+            "title": "🔌 检测桌面端连接状态",
+            "registerFn": "checkConnection"
+          }
+        ]
+      }
+    ],
+    "sch": [
+      {
+        "id": "probepilot_sch_menu",
+        "title": "ProbePilot 智测领航",
+        "menuItems": [
+          {
+            "id": "pp_sch_panel",
+            "title": "🔴 打开实时表笔联调浮窗",
+            "registerFn": "openProbePanel"
+          },
+          {
+            "id": "pp_sch_push",
+            "title": "📌 同步当前选中器件到 ProbePilot",
+            "registerFn": "pushSelectedToProbePilot"
+          },
+          {
+            "id": "pp_sch_sync",
+            "title": "⚡ 开启 / 关闭双向实时联动",
+            "registerFn": "toggleBridgeSync"
+          },
+          {
+            "id": "pp_sch_check",
+            "title": "🔌 检测桌面端连接状态",
+            "registerFn": "checkConnection"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "probepilot_pcb_menu",
+        "title": "ProbePilot 智测领航",
+        "menuItems": [
+          {
+            "id": "pp_pcb_panel",
+            "title": "🔴 打开实时表笔联调浮窗",
+            "registerFn": "openProbePanel"
+          },
+          {
+            "id": "pp_pcb_sync",
+            "title": "⚡ 开启 / 关闭双向实时联动",
+            "registerFn": "toggleBridgeSync"
+          },
+          {
+            "id": "pp_pcb_push",
+            "title": "📌 同步当前选中器件到 ProbePilot",
+            "registerFn": "pushSelectedToProbePilot"
+          },
+          {
+            "id": "pp_pcb_check",
+            "title": "🔌 检测桌面端连接状态",
+            "registerFn": "checkConnection"
+          }
+        ]
+      }
+    ]
+  }
+}

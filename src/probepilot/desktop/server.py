@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import threading
+import time
 import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class _ProbePilotHTTPServer(ThreadingHTTPServer):
+    """Prevent Windows SO_REUSEADDR duplicate-bind port shadowing."""
+
+    allow_reuse_address = os.name != "nt"
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -42,6 +50,32 @@ class DesktopState:
         self.latest_dmm_reading: dict[str, Any] | None = None
         self._dmm: Ut61ePlusDevice | None = None
         self.dmm_lock = threading.Lock()
+        # EasyEDA Pro .eext bidirectional bridge state
+        self.bridge_cmd_seq: int = 0
+        self.bridge_last_cmd: dict[str, Any] | None = None
+        self.bridge_ui_seq: int = 0
+        self.bridge_last_ui_event: dict[str, Any] | None = None
+        self.bridge_last_seen: float = 0.0
+        self.selected_step_index: int = 0
+        self.active_highlight: dict[str, Any] | None = None
+
+    def bridge_connected(self) -> bool:
+        return (time.time() - self.bridge_last_seen) < 5.0
+
+    def queue_bridge_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            self.bridge_cmd_seq += 1
+            rec = {"seq": self.bridge_cmd_seq, "ts": time.time(), **cmd}
+            self.bridge_last_cmd = rec
+            self.active_highlight = rec
+            return rec
+
+    def queue_ui_event(self, ev: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            self.bridge_ui_seq += 1
+            rec = {"seq": self.bridge_ui_seq, "ts": time.time(), **ev}
+            self.bridge_last_ui_event = rec
+            return rec
 
     def load_project(self, path: str | Path) -> dict[str, Any]:
         ir = parse_eprj3(path)
@@ -188,9 +222,22 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+        def _add_cors_headers(self) -> None:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self._add_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            self._add_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
@@ -306,6 +353,84 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                 self._send_json({"ok": True, **res})
                 return
 
+            if path == "/api/bridge/health":
+                state.bridge_last_seen = time.time()
+                with state.lock:
+                    ir = state.active_ir
+                    plan = state.active_plan
+                self._send_json(
+                    {
+                        "ok": True,
+                        "service": "ProbePilot",
+                        "version": __version__,
+                        "board_loaded": ir is not None,
+                        "project_name": ir.project_name if ir else None,
+                        "step_count": len(plan.steps) if plan else 0,
+                        "bridge_connected": True,
+                        "latest_dmm": state.latest_dmm_reading,
+                    }
+                )
+                return
+
+            if path == "/api/bridge/state":
+                state.bridge_last_seen = time.time()
+                with state.lock:
+                    ir = state.active_ir
+                    plan = state.active_plan
+                    sel_idx = state.selected_step_index
+                    hl = state.active_highlight
+                self._send_json(
+                    {
+                        "ok": True,
+                        "version": __version__,
+                        "project_name": ir.project_name if ir else None,
+                        "board_type": ir.board_type if ir else None,
+                        "component_count": len(ir.components) if ir else 0,
+                        "selected_step_index": sel_idx,
+                        "steps": plan.to_dict()["steps"] if plan else [],
+                        "latest_dmm": state.latest_dmm_reading,
+                        "active_highlight": hl,
+                    }
+                )
+                return
+
+            if path == "/api/bridge/poll":
+                state.bridge_last_seen = time.time()
+                qs = parse_qs(parsed.query)
+                since = int((qs.get("since") or ["0"])[0] or "0")
+                with state.lock:
+                    cmd = state.bridge_last_cmd
+                    seq = state.bridge_cmd_seq
+                has_new = bool(cmd and seq > since)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "seq": seq,
+                        "has_command": has_new,
+                        "command": cmd if has_new else None,
+                        "latest_dmm": state.latest_dmm_reading,
+                    }
+                )
+                return
+
+            if path == "/api/bridge/ui_events":
+                qs = parse_qs(parsed.query)
+                since = int((qs.get("since") or ["0"])[0] or "0")
+                with state.lock:
+                    ev = state.bridge_last_ui_event
+                    seq = state.bridge_ui_seq
+                has_new = bool(ev and seq > since)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "bridge_connected": state.bridge_connected(),
+                        "seq": seq,
+                        "has_event": has_new,
+                        "event": ev if has_new else None,
+                    }
+                )
+                return
+
             if path == "/api/bom/substitute":
                 qs = parse_qs(parsed.query)
                 query = (qs.get("query") or [""])[0]
@@ -365,6 +490,98 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     self._send_json({"ok": True, **data})
                     return
 
+                if path == "/api/bridge/eda_selection":
+                    state.bridge_last_seen = time.time()
+                    designator = str(body.get("designator") or "").strip()
+                    pad_num = str(body.get("pad") or "").strip()
+                    net_name = str(body.get("net") or "").strip()
+                    if not designator:
+                        self._send_json({"ok": False, "error": "缺少位号 designator"}, status=400)
+                        return
+                    with state.lock:
+                        ir = state.active_ir
+                    red_probe = None
+                    black_probe = None
+                    if ir is not None and designator in ir.components:
+                        comp = ir.components[designator]
+                        # Resolve exact pad coordinate + nearest GND pad
+                        chosen_pad = pad_num
+                        if not chosen_pad and comp.pcb and comp.pcb.pad_nets:
+                            # Prefer non-GND pad for red probe
+                            for p, n in comp.pcb.pad_nets.items():
+                                if not any(g in n.upper() for g in ("GND", "VSS", "PGND")):
+                                    chosen_pad, net_name = p, net_name or n
+                                    break
+                            if not chosen_pad:
+                                chosen_pad = next(iter(comp.pcb.pad_nets.keys()))
+                                net_name = net_name or comp.pcb.pad_nets[chosen_pad]
+                        rx = comp.pcb.x if comp.pcb else 0.0
+                        ry = comp.pcb.y if comp.pcb else 0.0
+                        if comp.pcb and chosen_pad and chosen_pad in comp.pcb.pad_coords:
+                            rx, ry = comp.pcb.pad_coords[chosen_pad]
+                        red_probe = {
+                            "designator": designator,
+                            "pad": chosen_pad or "1",
+                            "net": net_name or (comp.pcb.pad_nets.get(chosen_pad, "") if comp.pcb else ""),
+                            "x": rx,
+                            "y": ry,
+                        }
+                        # Find nearest GND pad on same component or board
+                        best_dist = 1e18
+                        for c2 in ir.components.values():
+                            if not c2.pcb:
+                                continue
+                            for p2, n2 in c2.pcb.pad_nets.items():
+                                if any(g in n2.upper() for g in ("GND", "VSS", "PGND")):
+                                    gx, gy = c2.pcb.pad_coords.get(p2, (c2.pcb.x, c2.pcb.y))
+                                    d2 = (gx - rx) ** 2 + (gy - ry) ** 2
+                                    if c2.designator == designator:
+                                        d2 *= 0.01
+                                    if d2 < best_dist:
+                                        best_dist = d2
+                                        black_probe = {
+                                            "designator": c2.designator,
+                                            "pad": p2,
+                                            "net": n2,
+                                            "x": gx,
+                                            "y": gy,
+                                        }
+                    ev = state.queue_ui_event(
+                        {
+                            "type": "eda_selection",
+                            "designator": designator,
+                            "pad": red_probe["pad"] if red_probe else (pad_num or "1"),
+                            "net": red_probe["net"] if red_probe else net_name,
+                            "red_probe": red_probe,
+                            "black_probe": black_probe,
+                        }
+                    )
+                    self._send_json({"ok": True, "event": ev})
+                    return
+
+                if path == "/api/bridge/select_step":
+                    state.bridge_last_seen = time.time()
+                    idx = int(body.get("step_index", 0))
+                    view_mode = str(body.get("view_mode") or "2d").lower()
+                    with state.lock:
+                        state.selected_step_index = idx
+                        plan = state.active_plan
+                    step_dict = None
+                    if plan and 0 <= idx < len(plan.steps):
+                        step_dict = plan.steps[idx].to_dict()
+                        state.queue_bridge_command(
+                            {
+                                "action": "highlight",
+                                "designators": step_dict.get("target_designators") or [],
+                                "red_probe": step_dict.get("red_probe"),
+                                "black_probe": step_dict.get("black_probe"),
+                                "view_mode": view_mode,
+                            }
+                        )
+                    ev = state.queue_ui_event({"type": "select_step", "step_index": idx, "view_mode": view_mode})
+                    self._send_json({"ok": True, "event": ev, "step": step_dict})
+                    return
+
                 if path == "/api/eda/highlight":
                     with state.lock:
                         ir = state.active_ir
@@ -372,11 +589,44 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     red_probe = body.get("red_probe")
                     black_probe = body.get("black_probe")
                     view_mode = str(body.get("view_mode") or "2d").lower()
+                    if body.get("step_index") is not None:
+                        state.selected_step_index = int(body["step_index"])
                     layer_id = int(body.get("layer_id") or 1)
                     if ir is not None and red_probe and red_probe.get("designator") in ir.components:
                         c = ir.components[red_probe["designator"]]
                         if c.pcb is not None:
                             layer_id = c.pcb.layer_id
+
+                    # Always enqueue for instant (<30ms) execution by the EasyEDA Pro .eext bridge extension!
+                    state.queue_bridge_command(
+                        {
+                            "action": "highlight",
+                            "designators": designators,
+                            "red_probe": red_probe,
+                            "black_probe": black_probe,
+                            "view_mode": view_mode,
+                            "layer_id": layer_id,
+                        }
+                    )
+                    if state.bridge_connected() and not body.get("force_cli"):
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "result": {
+                                    "ok": True,
+                                    "via": "eext_bridge",
+                                    "value": {
+                                        "layer": layer_id,
+                                        "redPin": {
+                                            "designator": (red_probe or {}).get("designator") or (designators[0] if designators else ""),
+                                            "padNumber": str((red_probe or {}).get("pad") or "1"),
+                                        },
+                                    },
+                                },
+                            }
+                        )
+                        return
+
                     try:
                         client = EasyEdaCliClient()
                         sid = ir.live_session_id if ir is not None else None
@@ -635,4 +885,4 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     status=500,
                 )
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _ProbePilotHTTPServer((host, port), Handler)
