@@ -451,7 +451,7 @@ async function resolvePin(probe) {{
 const redPin = await resolvePin(redProbe);
 const blackPin = await resolvePin(blackProbe);
 
-// Stage 1: Whole-board overview (0.7s) + Net copper highlight + huge beacon so engineer sees WHERE on the board it sits!
+// Stage 1: Whole-board overview (0.75s) with huge location beacon (NO messy copper net highlight!)
 let bounds = null;
 let zoomIds = [];
 if (redPin && redPin.compId) zoomIds.push(redPin.compId);
@@ -467,46 +467,33 @@ if (zoomIds.length === 0) {{
 const hasRed = Boolean(redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number');
 const hasBlk = Boolean(blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number');
 
-if (hasRed) {{
-  const redNet = String(redPin.net || '');
-  if (redNet && eda.pcb_Net?.highlightNet) {{
-    try {{ await eda.pcb_Net.highlightNet(redNet); }} catch (_) {{}}
-  }}
-  if (eda.dmt_EditorControl.zoomToAllPrimitives) {{
-    await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
-    const ovX = hasBlk ? (redPin.x + blackPin.x) / 2 : redPin.x;
-    const ovY = hasBlk ? (redPin.y + blackPin.y) / 2 : redPin.y;
-    await eda.dmt_EditorControl.generateIndicatorMarkers(
-      [
-        {{ type: 'circle', x: ovX, y: ovY, r: 240 }},
-        {{ type: 'circle', x: ovX, y: ovY, r: 130 }},
-        {{ type: 'circle', x: ovX, y: ovY, r: 45 }},
-      ],
-      {{ r: 255, g: 36, b: 36, alpha: 1 }},
-      6,
-      false,
-      tabId
-    );
-    await new Promise(r => setTimeout(r, 700));
-    await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
-  }}
+if (hasRed && eda.dmt_EditorControl.zoomToAllPrimitives) {{
+  await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
+  const ovX = hasBlk ? (redPin.x + blackPin.x) / 2 : redPin.x;
+  const ovY = hasBlk ? (redPin.y + blackPin.y) / 2 : redPin.y;
+  await eda.dmt_EditorControl.generateIndicatorMarkers(
+    [
+      {{ type: 'circle', x: ovX, y: ovY, r: 240 }},
+      {{ type: 'circle', x: ovX, y: ovY, r: 125 }},
+      {{ type: 'circle', x: ovX, y: ovY, r: 45 }},
+    ],
+    {{ r: 255, g: 36, b: 36, alpha: 1 }},
+    6,
+    false,
+    tabId
+  );
+  await new Promise(r => setTimeout(r, 750));
+  await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
 }}
 
-// Stage 2: Smooth detail zoom framing BOTH Red & Black pads simultaneously (minY before maxY verified on V4.1.126!)
-if (hasRed && eda.dmt_EditorControl.zoomToRegion) {{
-  const minX = hasBlk ? Math.min(redPin.x, blackPin.x) : redPin.x;
-  const maxX = hasBlk ? Math.max(redPin.x, blackPin.x) : redPin.x;
-  const minY = hasBlk ? Math.min(redPin.y, blackPin.y) : redPin.y;
-  const maxY = hasBlk ? Math.max(redPin.y, blackPin.y) : redPin.y;
-  const span = Math.max(maxX - minX, maxY - minY, 120);
-  const pad = Math.max(span * 1.15, 165);
-  bounds = await eda.dmt_EditorControl.zoomToRegion(minX - pad, maxX + pad, minY - pad, maxY + pad, tabId);
-}} else if (zoomIds.length > 0) {{
+// Stage 2: Native zoomToSelectedPrimitives framing BOTH Red & Black pad components (guaranteed visual zoom!)
+if (zoomIds.length > 0) {{
+  await eda.pcb_SelectControl.clearSelected();
   await eda.pcb_SelectControl.doSelectPrimitives(zoomIds);
   bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
 }}
 
-// Clear white selection wash & draw distinct '+' (Red pad) and '-' (Black/GND pad) engineering targets
+// Clear white selection wash & draw distinct '+' (Red pad) and '-' (Black/GND pad) targets
 await eda.pcb_SelectControl.clearSelected();
 const selOk = true;
 
