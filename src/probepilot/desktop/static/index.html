@@ -1185,8 +1185,8 @@ async function highlightInEda(showPopup = true) {
       lbl.textContent = v.redPin ? `✅ 2D已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
     }
   } else {
-    const msg = (res.result && res.result.reason) || res.error || '离线';
-    lbl.textContent = '📌 本地图高亮';
+    const msg = (res.result && (res.result.reason || (res.result.value && res.result.value.reason))) || res.error || '离线';
+    lbl.textContent = '⚠️ ' + msg;
     if (showPopup) alert(msg);
   }
 }

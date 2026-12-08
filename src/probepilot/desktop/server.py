@@ -368,27 +368,33 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                 if path == "/api/eda/highlight":
                     with state.lock:
                         ir = state.active_ir
-                    if ir is None:
-                        self._send_json({"ok": False, "error": "请先加载一个工程"}, status=400)
-                        return
                     designators = list(body.get("designators") or [])
                     red_probe = body.get("red_probe")
                     black_probe = body.get("black_probe")
                     view_mode = str(body.get("view_mode") or "2d").lower()
                     layer_id = int(body.get("layer_id") or 1)
-                    if red_probe and red_probe.get("designator") in ir.components:
+                    if ir is not None and red_probe and red_probe.get("designator") in ir.components:
                         c = ir.components[red_probe["designator"]]
                         if c.pcb is not None:
                             layer_id = c.pcb.layer_id
                     try:
                         client = EasyEdaCliClient()
+                        sid = ir.live_session_id if ir is not None else None
+                        proj_file = ir.eprj3_file if ir is not None else ""
+                        if not sid and not proj_file:
+                            alive = client.list_alive_sessions()
+                            if alive:
+                                sid = str(alive[0].get("sessionId") or "")
+                        if not sid and not proj_file:
+                            self._send_json({"ok": False, "error": "请先加载或同步一个工程"}, status=400)
+                            return
                         res = client.highlight_designators_in_eda(
-                            ir.eprj3_file,
+                            proj_file,
                             designators,
                             red_probe=red_probe,
                             black_probe=black_probe,
                             keep_open=True,
-                            session_id=ir.live_session_id,
+                            session_id=sid,
                             view_mode=view_mode,
                             layer_id=layer_id,
                         )
@@ -400,12 +406,18 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                 if path == "/api/eda/capture_pcb":
                     with state.lock:
                         ir = state.active_ir
-                    if ir is None:
-                        self._send_json({"ok": False, "error": "请先加载一个工程"}, status=400)
-                        return
                     try:
                         client = EasyEdaCliClient()
-                        cap = client.capture_pcb_canvas_image(ir.eprj3_file, session_id=ir.live_session_id)
+                        sid = ir.live_session_id if ir is not None else None
+                        proj_file = ir.eprj3_file if ir is not None else ""
+                        if not sid and not proj_file:
+                            alive = client.list_alive_sessions()
+                            if alive:
+                                sid = str(alive[0].get("sessionId") or "")
+                        if not sid and not proj_file:
+                            self._send_json({"ok": False, "error": "请先加载或同步一个工程"}, status=400)
+                            return
+                        cap = client.capture_pcb_canvas_image(proj_file, session_id=sid)
                         self._send_json({"ok": bool(cap.get("ok")), **cap})
                     except Exception as exc:
                         self._send_json({"ok": False, "reason": str(exc)})

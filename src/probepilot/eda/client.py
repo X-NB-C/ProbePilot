@@ -339,7 +339,14 @@ if (tx === null || ty === null || !tab3dId) {{
   }}
   if (!tab3dId) {{
     tab3dId = await eda.dmt_EditorControl.openPcb3DPreview(pcbTabId);
-    await new Promise(r => setTimeout(r, 600));
+    if (tab3dId && eda.dmt_EditorControl.waitForDocumentReady) {{
+      await Promise.race([
+        eda.dmt_EditorControl.waitForDocumentReady(tab3dId),
+        new Promise(r => setTimeout(r, 4000))
+      ]);
+    }} else {{
+      await new Promise(r => setTimeout(r, 1000));
+    }}
   }}
 }}
 
@@ -350,12 +357,19 @@ if (typeof tx !== 'number' || typeof ty !== 'number') {{
 }}
 
 const zSign = layer === 2 ? -1 : 1;
-await eda.pcb_3DPreview.setCamera({{
-  target: {{ x: tx, y: ty, z: 31 * zSign }},
-  position: {{ x: tx, y: ty - 280 * zSign, z: 980 * zSign }},
-  up: {{ x: 0, y: 1, z: 0 }},
-  isOrth: false
-}});
+const camRes = await Promise.race([
+  eda.pcb_3DPreview.setCamera({{
+    target: {{ x: tx, y: ty, z: 31 * zSign }},
+    position: {{ x: tx, y: ty - 320 * zSign, z: 900 * zSign }},
+    up: {{ x: 0, y: 1, z: 0 }},
+    scale: 0.85,
+    isOrth: false
+  }}).then(() => 'OK'),
+  new Promise(r => setTimeout(() => r('TIMEOUT'), 4000))
+]);
+if (camRes !== 'OK') {{
+  return {{ ok: false, reason: '3D 预览引擎仍在初始化，请等待 2 秒后再点一次' }};
+}}
 
 return {{
   ok: true,
@@ -542,7 +556,7 @@ const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
 await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
 await eda.pcb_SelectControl.clearSelected();
 const bounds = await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
-await new Promise(r => setTimeout(r, 300));
+await new Promise(r => setTimeout(r, 500));
 const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
 if (!blob) return { ok: false, reason: '未能获取画布图像' };
 const buf = new Uint8Array(await blob.arrayBuffer());
