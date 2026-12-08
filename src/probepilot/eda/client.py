@@ -409,6 +409,9 @@ if (!boards.length || !boards[0]?.pcb?.uuid) {{
 }}
 const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
 await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+if (eda.pcb_Net?.unhighlightAllNets) {{
+  try {{ await eda.pcb_Net.unhighlightAllNets(); }} catch (_) {{}}
+}}
 await eda.pcb_SelectControl.clearSelected();
 
 const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
@@ -448,7 +451,7 @@ async function resolvePin(probe) {{
 const redPin = await resolvePin(redProbe);
 const blackPin = await resolvePin(blackProbe);
 
-// Step 1: Frame BOTH Red probe pad AND Black GND pad simultaneously with comfortable margin!
+// Stage 1: Whole-board overview (0.7s) + Net copper highlight + huge beacon so engineer sees WHERE on the board it sits!
 let bounds = null;
 let zoomIds = [];
 if (redPin && redPin.compId) zoomIds.push(redPin.compId);
@@ -464,37 +467,60 @@ if (zoomIds.length === 0) {{
 const hasRed = Boolean(redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number');
 const hasBlk = Boolean(blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number');
 
-if (hasRed && hasBlk && eda.dmt_EditorControl.zoomToRegion) {{
-  const minX = Math.min(redPin.x, blackPin.x);
-  const maxX = Math.max(redPin.x, blackPin.x);
-  const minY = Math.min(redPin.y, blackPin.y);
-  const maxY = Math.max(redPin.y, blackPin.y);
-  const span = Math.max(maxX - minX, maxY - minY, 160);
-  const pad = Math.max(span * 0.48, 160);
-  bounds = await eda.dmt_EditorControl.zoomToRegion(minX - pad, maxX + pad, maxY + pad, minY - pad, tabId);
+if (hasRed) {{
+  const redNet = String(redPin.net || '');
+  if (redNet && eda.pcb_Net?.highlightNet) {{
+    try {{ await eda.pcb_Net.highlightNet(redNet); }} catch (_) {{}}
+  }}
+  if (eda.dmt_EditorControl.zoomToAllPrimitives) {{
+    await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
+    const ovX = hasBlk ? (redPin.x + blackPin.x) / 2 : redPin.x;
+    const ovY = hasBlk ? (redPin.y + blackPin.y) / 2 : redPin.y;
+    await eda.dmt_EditorControl.generateIndicatorMarkers(
+      [
+        {{ type: 'circle', x: ovX, y: ovY, r: 240 }},
+        {{ type: 'circle', x: ovX, y: ovY, r: 130 }},
+        {{ type: 'circle', x: ovX, y: ovY, r: 45 }},
+      ],
+      {{ r: 255, g: 36, b: 36, alpha: 1 }},
+      6,
+      false,
+      tabId
+    );
+    await new Promise(r => setTimeout(r, 700));
+    await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+  }}
+}}
+
+// Stage 2: Smooth detail zoom framing BOTH Red & Black pads simultaneously (minY before maxY verified on V4.1.126!)
+if (hasRed && eda.dmt_EditorControl.zoomToRegion) {{
+  const minX = hasBlk ? Math.min(redPin.x, blackPin.x) : redPin.x;
+  const maxX = hasBlk ? Math.max(redPin.x, blackPin.x) : redPin.x;
+  const minY = hasBlk ? Math.min(redPin.y, blackPin.y) : redPin.y;
+  const maxY = hasBlk ? Math.max(redPin.y, blackPin.y) : redPin.y;
+  const span = Math.max(maxX - minX, maxY - minY, 120);
+  const pad = Math.max(span * 1.15, 165);
+  bounds = await eda.dmt_EditorControl.zoomToRegion(minX - pad, maxX + pad, minY - pad, maxY + pad, tabId);
 }} else if (zoomIds.length > 0) {{
   await eda.pcb_SelectControl.doSelectPrimitives(zoomIds);
   bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
 }}
 
-// Step 2: Clear white selection wash so our bright RED (+) and CYAN (-) markers pop with 100% clarity!
+// Clear white selection wash & draw distinct '+' (Red pad) and '-' (Black/GND pad) engineering targets
 await eda.pcb_SelectControl.clearSelected();
 const selOk = true;
 
-// Step 3: Draw unmistakable auto-scaled engineering probe bullseyes:
-//   RED  (+) = bold double-ring + crosshair + big '+' polarity badge (Red Multimeter Probe)
-//   CYAN (-) = bold double-ring + square frame + big '-' polarity badge (Black/GND Probe)
 let redMarkerOk = false;
 let blackMarkerOk = false;
-const pairDist = (hasRed && hasBlk) ? Math.hypot(redPin.x - blackPin.x, redPin.y - blackPin.y) : 160;
-const rOuter = Math.max(32, Math.min(pairDist * 0.16, 64));
-const rInner = Math.max(14, rOuter * 0.45);
-const sym = Math.max(18, rOuter * 0.48);
+const pairDist = (hasRed && hasBlk) ? Math.hypot(redPin.x - blackPin.x, redPin.y - blackPin.y) : 140;
+const rOuter = Math.max(26, Math.min(pairDist * 0.18, 56));
+const rInner = Math.max(12, rOuter * 0.45);
+const sym = Math.max(16, rOuter * 0.48);
 
 if (hasRed) {{
   const rx = redPin.x, ry = redPin.y;
-  const plusX = rx + rOuter + sym * 1.15;
-  const plusY = ry + rOuter * 0.75;
+  const plusX = rx + rOuter + sym * 1.2;
+  const plusY = ry + rOuter * 0.7;
   redMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
     [
       {{ type: 'circle', x: rx, y: ry, r: rOuter }},
@@ -503,7 +529,6 @@ if (hasRed) {{
       {{ type: 'line', startX: rx + rInner, startY: ry, endX: rx + rOuter * 1.35, endY: ry }},
       {{ type: 'line', startX: rx, startY: ry - rOuter * 1.35, endX: rx, endY: ry - rInner }},
       {{ type: 'line', startX: rx, startY: ry + rInner, endX: rx, endY: ry + rOuter * 1.35 }},
-      // Bold '+' polarity symbol right beside the RED probe pad
       {{ type: 'line', startX: plusX - sym, startY: plusY, endX: plusX + sym, endY: plusY }},
       {{ type: 'line', startX: plusX, startY: plusY - sym, endX: plusX, endY: plusY + sym }},
     ],
@@ -515,13 +540,12 @@ if (hasRed) {{
 }}
 if (hasBlk) {{
   const bx = blackPin.x, by = blackPin.y;
-  const minusX = bx + rOuter + sym * 1.15;
-  const minusY = by - rOuter * 0.75;
+  const minusX = bx + rOuter + sym * 1.2;
+  const minusY = by - rOuter * 0.7;
   blackMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
     [
       {{ type: 'rectangle', left: bx - rOuter, right: bx + rOuter, top: by + rOuter, bottom: by - rOuter }},
       {{ type: 'circle', x: bx, y: by, r: rInner }},
-      // Bold '-' GND symbol right beside the BLACK/GND probe pad
       {{ type: 'line', startX: minusX - sym, startY: minusY, endX: minusX + sym, endY: minusY }},
     ],
     {{ r: 0, g: 220, b: 255, alpha: 1 }},
@@ -579,6 +603,9 @@ if (!boards.length || !boards[0]?.pcb?.uuid) {
 }
 const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
 await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+if (eda.pcb_Net?.unhighlightAllNets) {{
+  try {{ await eda.pcb_Net.unhighlightAllNets(); }} catch (_) {{}}
+}}
 await eda.pcb_SelectControl.clearSelected();
 const bounds = await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
 await new Promise(r => setTimeout(r, 500));

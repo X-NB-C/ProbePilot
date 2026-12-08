@@ -438,23 +438,37 @@
   .fs-item:hover { border-color: var(--accent); background: var(--surface-3); }
   .fs-item.eprj { border-color: #16a34a; background: rgba(21,128,61,.18); }
 
-  /* COMPANION COPILOT MODE (Dual-screen sidecar beside EasyEDA Pro: zero duplicate PCB!) */
+  /* COMPANION COPILOT MODE (Dual-screen sidecar beside EasyEDA Pro: compact animated probe close-up + instruments!) */
   .companion-only { display: none; }
   body.companion-mode .companion-only { display: block; }
-  body.companion-mode .pane-center { display: none !important; }
-  body.companion-mode .pane-left { width: 228px; }
-  body.companion-mode .pane-right { flex: 1; width: auto; min-width: 240px; }
+  body.companion-mode #tab-debug.active {
+    display: grid;
+    grid-template-columns: 214px minmax(260px, 1fr);
+    grid-template-rows: 268px minmax(0, 1fr);
+  }
+  body.companion-mode .pane-left { grid-column: 1; grid-row: 1 / 3; width: auto; }
+  body.companion-mode .pane-center {
+    grid-column: 2; grid-row: 1; height: 268px;
+    border-bottom: 1px solid var(--border-hi);
+  }
+  body.companion-mode .pane-center .hud-bottom { display: none; }
+  body.companion-mode .pane-center .hud-top { top: 6px; left: 6px; right: 6px; }
+  body.companion-mode .pane-center .hud-group:last-child { display: none; }
+  body.companion-mode .pane-right { grid-column: 2; grid-row: 2; width: auto; min-width: 0; border-left: none; }
   body.companion-mode header.topbar { padding: 0 10px; gap: 6px; overflow-x: auto; }
   @media (max-width: 980px) {
     body.companion-mode .brand-title,
     body.companion-mode .brand-ver { display: none; }
   }
   @media (max-width: 600px) {
-    body.companion-mode #tab-debug.active { flex-direction: column; }
-    body.companion-mode .pane-left {
-      width: 100%; height: 36%; border-right: none; border-bottom: 1px solid var(--border);
+    body.companion-mode #tab-debug.active {
+      display: flex; flex-direction: column;
     }
-    body.companion-mode .pane-right { width: 100%; height: 64%; border-left: none; }
+    body.companion-mode .pane-left {
+      width: 100%; height: 26%; border-right: none; border-bottom: 1px solid var(--border);
+    }
+    body.companion-mode .pane-center { width: 100%; height: 220px; flex-shrink: 0; }
+    body.companion-mode .pane-right { width: 100%; flex: 1; border-left: none; }
     body.companion-mode .hw-icons { display: none; }
   }
 </style>
@@ -534,6 +548,7 @@
       <div class="hud-group">
         <button class="btn icon-only" onclick="captureRealEdaImage(false)" title="同步原版嘉立创EDA 1:1 渲染实图">🖼 实图</button>
         <button class="btn icon-only" onclick="togglePcbRenderMode()" title="在原版实图与矢量走线图之间切换">📐 矢量</button>
+        <button class="btn green icon-only" id="btn-auto-closeup" onclick="toggleAutoCloseup()" title="点击步骤时先展示全板总览再平滑放大到红/黑焊盘特写">🔍 自动特写</button>
         <button class="btn icon-only" id="btn-board-3d" onclick="toggleBoard3dMode()" title="切换主画布 2D 平面 / 3D 立体斜视台面（红黑表笔立在板卡焊盘上！）">🧊 3D立体</button>
         <button class="btn green icon-only" id="btn-probes-toggle" onclick="toggleProbesVisible()" title="显示或隐藏红/黑动画万用表表笔">🖊 表笔</button>
         <button class="btn icon-only" onclick="resetPcbZoom()" title="重置画布缩放、居中与3D倾角">↺</button>
@@ -916,6 +931,9 @@ const appState = {
   boardPitch: 46,
   boardYaw: -14,
   showProbes: true,
+  autoCloseup: true,
+  camAnimId: 0,
+  camStageTimer: null,
   lastProbeKey: '',
   latestDmmText: '',
   latestDmmDanger: false,
@@ -1264,7 +1282,11 @@ function selectStep(idx, triggerEda = true) {
   document.getElementById('lbl-hl-wrap').style.display = 'none';
   const step = appState.loaded.plan.steps[idx];
   renderStepsList();
-  renderPcbSvg(step, false);
+  if (appState.autoCloseup && triggerEda) {
+    animateTwoStageCloseup(step);
+  } else {
+    renderPcbSvg(step, false);
+  }
 
   const redTxt = step.red_probe ? `${step.red_probe.designator}.${step.red_probe.pad || '1'} (${step.red_probe.net})` : '-';
   const blkTxt = step.black_probe ? `${step.black_probe.designator}.${step.black_probe.pad || '1'} (${step.black_probe.net})` : 'GND';
@@ -1456,11 +1478,106 @@ function updateAnimatedProbes(step, vx, vy, vw, vh, W, H, tx, ty, instant = fals
   }
 }
 
+function toggleAutoCloseup() {
+  appState.autoCloseup = !appState.autoCloseup;
+  const btn = document.getElementById('btn-auto-closeup');
+  if (btn) btn.className = appState.autoCloseup ? 'btn green icon-only' : 'btn icon-only';
+  if (appState.autoCloseup && appState.loaded) {
+    animateTwoStageCloseup(getCurrentDisplayStep());
+  }
+}
+
+function cancelCameraAnim() {
+  if (appState.camStageTimer) { clearTimeout(appState.camStageTimer); appState.camStageTimer = null; }
+  appState.camAnimId += 1;
+}
+
+function computePcbTransformMetrics() {
+  const wrap = document.getElementById('pcb-wrap');
+  const d = appState.loaded;
+  const rect = wrap ? wrap.getBoundingClientRect() : null;
+  const W = Math.max(Math.round((rect && rect.width) || 900), 240);
+  const H = Math.max(Math.round((rect && rect.height) || 600), 180);
+  const useImg = Boolean(appState.preferRealImage && appState.realPcbImage && appState.realPcbImage.bounds);
+  let b, scaleX, scaleY, offX, offY;
+  if (useImg) {
+    const rb = appState.realPcbImage.bounds;
+    b = { min_x: rb.left, max_x: rb.right, min_y: rb.bottom, max_y: rb.top };
+    const spanX = Math.max(b.max_x - b.min_x, 1), spanY = Math.max(b.max_y - b.min_y, 1);
+    const uniformScale = Math.min(W / spanX, H / spanY);
+    scaleX = uniformScale; scaleY = uniformScale;
+    offX = (W - spanX * uniformScale) / 2; offY = (H - spanY * uniformScale) / 2;
+  } else {
+    b = (d && d.summary && d.summary.board_bounds) || { min_x: 0, max_x: 100, min_y: 0, max_y: 80 };
+    const pad = 36;
+    const spanX = Math.max(b.max_x - b.min_x, 10), spanY = Math.max(b.max_y - b.min_y, 10);
+    const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
+    scaleX = scale; scaleY = scale;
+    offX = (W - spanX * scale) / 2; offY = (H - spanY * scale) / 2;
+  }
+  return { W, H, tx: x => offX + (x - b.min_x) * scaleX, ty: y => H - (offY + (y - b.min_y) * scaleY) };
+}
+
+function animateTwoStageCloseup(step) {
+  cancelCameraAnim();
+  if (!appState.loaded || !step || !step.red_probe) {
+    renderPcbSvg(step, false);
+    return;
+  }
+  const myId = ++appState.camAnimId;
+  // Stage 1 (0~540ms): Show WHOLE BOARD overview so user sees where on the PCB the target sits
+  appState.zoom = 1.0;
+  appState.panX = 0;
+  appState.panY = 0;
+  renderPcbSvg(step, false);
+
+  // Stage 2 (after 540ms): Smoothly zoom into the exact 2-pad close-up framing Red & Black probes HUGE!
+  appState.camStageTimer = setTimeout(() => {
+    if (myId !== appState.camAnimId || !appState.loaded) return;
+    const m = computePcbTransformMetrics();
+    const rx = m.tx(step.red_probe.x), ry = m.ty(step.red_probe.y);
+    const hasBlk = Boolean(step.black_probe && Number.isFinite(step.black_probe.x) && Number.isFinite(step.black_probe.y));
+    const bx = hasBlk ? m.tx(step.black_probe.x) : rx;
+    const by = hasBlk ? m.ty(step.black_probe.y) : ry;
+
+    const midX = (rx + bx) / 2;
+    const midY = (ry + by) / 2;
+    const pairPx = hasBlk ? Math.hypot(rx - bx, ry - by) : 45;
+    const desiredSpan = Math.max(pairPx * 2.6, 130);
+    const targetZoom = Math.max(2.0, Math.min(5.2, Math.min(m.W, m.H) / desiredSpan));
+    // Shift camera target slightly UP so upright Red & Black probe bodies sit comfortably above the pads!
+    const headRoomSvg = (m.H * 0.14) / targetZoom;
+    const targetPanX = m.W / 2 - midX;
+    const targetPanY = m.H / 2 - (midY - headRoomSvg);
+
+    const sZoom = appState.zoom, sPanX = appState.panX, sPanY = appState.panY;
+    const t0 = performance.now();
+    const dur = 420;
+    function tick(now) {
+      if (myId !== appState.camAnimId) return;
+      const p = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      appState.zoom = sZoom + (targetZoom - sZoom) * ease;
+      appState.panX = sPanX + (targetPanX - sPanX) * ease;
+      appState.panY = sPanY + (targetPanY - sPanY) * ease;
+      renderPcbSvg(step, true);
+      if (p < 1) {
+        requestAnimationFrame(tick);
+      } else {
+        triggerProbeTouchdown('probe-drop-red', 'probe-spark-red');
+        if (hasBlk) triggerProbeTouchdown('probe-drop-blk', 'probe-spark-blk');
+      }
+    }
+    requestAnimationFrame(tick);
+  }, 540);
+}
+
 function togglePcbRenderMode() {
   appState.preferRealImage = !appState.preferRealImage;
   if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
 }
 function resetPcbZoom() {
+  cancelCameraAnim();
   appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
   if (appState.board3d) resetBoard3dAngle();
   if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
@@ -1589,10 +1706,12 @@ function renderPcbSvg(step, instantProbes = false) {
     wrap.addEventListener('wheel', (e) => {
       if (!appState.loaded) return;
       e.preventDefault();
+      cancelCameraAnim();
       appState.zoom = Math.max(0.6, Math.min(12.0, appState.zoom * (e.deltaY < 0 ? 1.18 : 0.85)));
       renderPcbSvg(getCurrentDisplayStep(), true);
     }, { passive: false });
     wrap.addEventListener('mousedown', (e) => {
+      cancelCameraAnim();
       if (e.button === 2 && appState.board3d) {
         dragMode = 'orbit3d';
         wrap.style.cursor = 'move';
@@ -1629,12 +1748,15 @@ function toggleCompanionMode(forceState) {
   document.body.classList.toggle('companion-mode', on);
   const btn = document.getElementById('btn-companion-mode');
   if (btn) {
-    btn.textContent = on ? '🖥 展开画布' : '🧲 伴随模式';
+    btn.textContent = on ? '🖥 展开全屏画布' : '🧲 伴随模式';
     btn.className = on ? 'btn green' : 'btn';
   }
   try { localStorage.setItem('probepilot_companion_mode', on ? '1' : '0'); } catch (_) {}
-  if (!on && appState.loaded) {
-    setTimeout(() => renderPcbSvg(getCurrentDisplayStep(), true), 40);
+  if (appState.loaded) {
+    setTimeout(() => {
+      if (on && appState.autoCloseup) animateTwoStageCloseup(getCurrentDisplayStep());
+      else renderPcbSvg(getCurrentDisplayStep(), true);
+    }, 60);
   }
 }
 
@@ -2027,7 +2149,8 @@ async function locateTargetFromChat(target) {
     black_probe: target.black_probe,
     expected: {},
   };
-  renderPcbSvg(appState.activeStepOverride, false);
+  if (appState.autoCloseup) animateTwoStageCloseup(appState.activeStepOverride);
+  else renderPcbSvg(appState.activeStepOverride, false);
   if (target.red_probe) {
     const rTxt = `${target.designator}.${target.pad} (${target.net || '测点'})`;
     document.getElementById('lbl-red').textContent = rTxt;
