@@ -438,23 +438,78 @@
   .fs-item:hover { border-color: var(--accent); background: var(--surface-3); }
   .fs-item.eprj { border-color: #16a34a; background: rgba(21,128,61,.18); }
 
-  /* COMPANION COPILOT MODE (Dual-screen sidecar beside EasyEDA Pro: hide duplicate PCB completely!) */
+  /* COMPANION COPILOT MODE (Dedicated 3-Column Hardware Bench + Embedded AI Copilot Cockpit!) */
   .companion-only { display: none; }
+  .pane-ai-dock { display: none; }
   body.companion-mode .companion-only { display: block; }
   body.companion-mode .pane-center { display: none !important; }
-  body.companion-mode .pane-left { width: 224px; }
-  body.companion-mode .pane-right { flex: 1; width: auto; min-width: 240px; }
+  body.companion-mode .pane-left { width: 244px; flex-shrink: 0; }
+  body.companion-mode .pane-right {
+    width: clamp(360px, 38vw, 490px); flex-shrink: 0; flex-grow: 0;
+    border-left: none; border-right: 1px solid var(--border);
+    padding: 12px 14px; gap: 12px;
+    background: linear-gradient(180deg, #0d1626 0%, #09101d 100%);
+  }
+  body.companion-mode .lcd-val { font-size: 38px; letter-spacing: 0.5px; }
+  body.companion-mode .pane-ai-dock {
+    display: flex; flex: 1; min-width: 340px; height: 100%;
+    flex-direction: column; overflow: hidden; background: #0a111f;
+  }
+  body.companion-mode #ai-fab-btn { display: none !important; }
+  body.companion-mode .pane-ai-dock #ai-float {
+    position: static !important; display: flex !important;
+    width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important;
+    border: none; border-radius: 0; box-shadow: none; resize: none;
+    background: transparent; backdrop-filter: none;
+  }
+  body.companion-mode .pane-ai-dock .ai-float-head { cursor: default; }
+  body.companion-mode .pane-ai-dock .ai-float-only-btn { display: none; }
+
+  /* Symmetrical Glowing Dual-Probe Target Tiles for Companion Mode */
+  .probe-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 9px; }
+  .probe-tile {
+    border-radius: 9px; padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .probe-tile.red {
+    background: linear-gradient(135deg, rgba(239,68,68,0.18), rgba(127,29,29,0.12));
+    border: 1px solid rgba(239,68,68,0.5);
+  }
+  .probe-tile.blk {
+    background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(15,23,42,0.3));
+    border: 1px solid rgba(56,189,248,0.45);
+  }
+  .probe-tile-k { font-size: 10px; font-weight: 700; letter-spacing: .3px; opacity: .88; }
+  .probe-tile.red .probe-tile-k { color: #fca5a5; }
+  .probe-tile.blk .probe-tile-k { color: #7dd3fc; }
+  .probe-tile-v {
+    font-family: "Consolas", monospace; font-size: 15px; font-weight: 800; color: #f8fafc;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .probe-tile-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .progress-bar-track {
+    height: 6px; border-radius: 999px; background: #142238; overflow: hidden; margin-top: 6px;
+  }
+  .progress-bar-fill {
+    height: 100%; width: 0%; background: linear-gradient(90deg, #0ea5e9, #22c55e);
+    transition: width 0.3s ease;
+  }
+
   body.companion-mode header.topbar { padding: 0 10px; gap: 6px; overflow-x: auto; }
-  @media (max-width: 980px) {
+  @media (max-width: 1020px) {
     body.companion-mode .brand-title,
     body.companion-mode .brand-ver { display: none; }
+    body.companion-mode .pane-ai-dock { display: none; }
+    body.companion-mode #ai-fab-btn { display: inline-flex !important; }
+    body.companion-mode .pane-right { flex: 1; width: auto; max-width: 580px; border-right: none; margin: 0 auto; }
   }
-  @media (max-width: 600px) {
+  @media (max-width: 640px) {
     body.companion-mode #tab-debug.active { flex-direction: column; }
     body.companion-mode .pane-left {
-      width: 100%; height: 36%; border-right: none; border-bottom: 1px solid var(--border);
+      width: 100%; height: 34%; border-right: none; border-bottom: 1px solid var(--border);
     }
-    body.companion-mode .pane-right { width: 100%; height: 64%; border-left: none; }
+    body.companion-mode .pane-right { width: 100%; max-width: none; height: 66%; border-left: none; }
     body.companion-mode .hw-icons { display: none; }
   }
 </style>
@@ -677,19 +732,27 @@
 
   <!-- RIGHT: Compact Bench Instrument & MCU Dock -->
   <aside class="pane-right">
-    <!-- Companion Mode Compact Target Pin & EDA Sync Card (shown when center canvas is folded) -->
-    <div class="dock-card companion-only" id="companion-sync-card" style="border-color:rgba(56,189,248,0.42);background:linear-gradient(180deg,#122038,#0f1726);">
-      <div class="dock-head" style="margin-bottom:6px;">
-        <span>🧲 EDA 伴随联动</span>
-        <span id="comp-eda-sync" style="font-size:11px;color:#7dd3fc;">就绪</span>
+    <!-- Companion Mode Dedicated Dual-Probe Target & EDA Sync Cockpit Card -->
+    <div class="dock-card companion-only" id="companion-sync-card" style="border-color:rgba(56,189,248,0.38);background:linear-gradient(180deg,#122139,#0f1726);">
+      <div class="dock-head" style="margin-bottom:8px;">
+        <span>🧲 原版嘉立创EDA 实时联动</span>
+        <span id="comp-eda-sync" class="tag">就绪</span>
       </div>
-      <div class="row" style="margin-bottom:7px;">
-        <span class="probe-pill red" style="font-size:11px;">🔴 <span id="comp-lbl-red">未选测点</span></span>
-        <span class="probe-pill blk" style="font-size:11px;">⚫ <span id="comp-lbl-black">GND</span></span>
+      <div class="probe-tiles">
+        <div class="probe-tile red">
+          <span class="probe-tile-k">🔴 红表笔（正/测点）</span>
+          <span class="probe-tile-v" id="comp-lbl-red-pin">待选测点</span>
+          <span class="probe-tile-sub" id="comp-lbl-red-net">请点击左侧步骤</span>
+        </div>
+        <div class="probe-tile blk">
+          <span class="probe-tile-k">⚫ 黑表笔（参考地）</span>
+          <span class="probe-tile-v" id="comp-lbl-blk-pin">GND</span>
+          <span class="probe-tile-sub" id="comp-lbl-blk-net">参考回路</span>
+        </div>
       </div>
       <div class="row" style="justify-content:space-between;">
         <label style="font-size:11px;color:#86efac;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">
-          <input type="checkbox" id="chk-auto-eda-comp" checked onchange="syncAutoEdaCheckboxes(this.checked)" /> 自动联动
+          <input type="checkbox" id="chk-auto-eda-comp" checked onchange="syncAutoEdaCheckboxes(this.checked)" /> 点步骤自动推镜定位
         </label>
         <div class="row">
           <button class="btn icon-only" id="btn-eda-3d-comp" onclick="toggleEda3dMode()">EDA:2D</button>
@@ -776,7 +839,19 @@
       </div>
       <div id="diag-content"></div>
     </div>
+
+    <!-- Companion Mode Compact Bench Progress Summary -->
+    <div class="dock-card companion-only" id="comp-progress-card">
+      <div class="dock-head" style="margin-bottom:2px;">
+        <span>📊 本板联调进度</span>
+        <span id="comp-progress-txt" class="tag">0 / 0</span>
+      </div>
+      <div class="progress-bar-track"><div class="progress-bar-fill" id="comp-progress-fill"></div></div>
+    </div>
   </aside>
+
+  <!-- COMPANION MODE DEDICATED 3RD COLUMN: EMBEDDED AI HARDWARE COPILOT -->
+  <section class="pane-ai-dock" id="pane-ai-dock"></section>
 </div>
 
 <!-- TAB 2: BOM VERIFY & HARD-CONSTRAINT SUBSTITUTES -->
@@ -854,8 +929,8 @@
     </div>
     <div class="row">
       <button class="btn icon-only" onclick="clearCopilotChat()" title="清空对话">🗑</button>
-      <button class="btn icon-only" onclick="toggleAiExpand()" title="放大 / 还原窗口">⤢</button>
-      <button class="btn icon-only" onclick="toggleAiFloat(false)" title="收起悬浮窗">✕</button>
+      <button class="btn icon-only ai-float-only-btn" onclick="toggleAiExpand()" title="放大 / 还原窗口">⤢</button>
+      <button class="btn icon-only ai-float-only-btn" onclick="toggleAiFloat(false)" title="收起悬浮窗">✕</button>
     </div>
   </div>
   <div class="ai-float-quick">
@@ -983,7 +1058,7 @@ function askAiAboutLive() {
     const panel = document.getElementById('ai-float');
     if (!head || !panel) return;
     head.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || panel.parentElement?.id === 'pane-ai-dock') return;
       dragging = true; startX = e.clientX; startY = e.clientY;
       const rect = panel.getBoundingClientRect();
       origRight = window.innerWidth - rect.right;
@@ -1252,6 +1327,47 @@ function renderStepsList() {
     `;
     list.appendChild(div);
   });
+  updateBenchProgress();
+}
+
+function updateBenchProgress() {
+  if (!appState.loaded) return;
+  const total = appState.loaded.plan.steps.length;
+  const vals = Object.values(appState.stepStatuses || {});
+  const passed = vals.filter(v => v === 'pass').length;
+  const failed = vals.filter(v => v === 'fail').length;
+  const txt = document.getElementById('comp-progress-txt');
+  const fill = document.getElementById('comp-progress-fill');
+  if (txt) {
+    txt.textContent = failed ? `✓${passed} · ✗${failed} / ${total}` : `已达标 ${passed} / ${total}`;
+    txt.className = 'tag ' + (failed ? 'fail' : (passed === total && total > 0 ? 'pass' : ''));
+  }
+  if (fill) fill.style.width = total ? `${Math.round((passed / total) * 100)}%` : '0%';
+}
+
+function updateCompanionProbeTiles(redProbe, blackProbe) {
+  const rp = document.getElementById('comp-lbl-red-pin');
+  const rn = document.getElementById('comp-lbl-red-net');
+  const bp = document.getElementById('comp-lbl-blk-pin');
+  const bn = document.getElementById('comp-lbl-blk-net');
+  if (rp && rn) {
+    if (redProbe && redProbe.designator) {
+      rp.textContent = `${redProbe.designator}.${redProbe.pad || '1'}`;
+      rn.textContent = `网络: ${redProbe.net || '测点'}`;
+    } else {
+      rp.textContent = '待选测点';
+      rn.textContent = '请点击左侧步骤';
+    }
+  }
+  if (bp && bn) {
+    if (blackProbe && blackProbe.designator) {
+      bp.textContent = `${blackProbe.designator}.${blackProbe.pad || '1'}`;
+      bn.textContent = `网络: ${blackProbe.net || 'GND'}`;
+    } else {
+      bp.textContent = 'GND';
+      bn.textContent = '板卡参考地';
+    }
+  }
 }
 
 function getCurrentDisplayStep() {
@@ -1278,8 +1394,7 @@ function selectStep(idx, triggerEda = true) {
   const blkTxt = step.black_probe ? `${step.black_probe.designator}.${step.black_probe.pad || '1'} (${step.black_probe.net})` : 'GND';
   document.getElementById('lbl-red').textContent = redTxt;
   document.getElementById('lbl-black').textContent = blkTxt;
-  const cr = document.getElementById('comp-lbl-red'); if (cr) cr.textContent = redTxt;
-  const cb = document.getElementById('comp-lbl-black'); if (cb) cb.textContent = blkTxt;
+  updateCompanionProbeTiles(step.red_probe, step.black_probe);
   document.getElementById('guide-brief').textContent = step.title;
   document.getElementById('guide-brief').title = step.instruction;
 
@@ -1729,6 +1844,24 @@ function renderPcbSvg(step, instantProbes = false) {
   });
 })();
 
+function syncAiPanelPlacement() {
+  const ai = document.getElementById('ai-float');
+  const dock = document.getElementById('pane-ai-dock');
+  if (!ai || !dock) return;
+  const shouldDock = document.body.classList.contains('companion-mode') && window.innerWidth > 1020;
+  if (shouldDock) {
+    if (ai.parentElement !== dock) {
+      ai.style.top = ''; ai.style.right = ''; ai.style.bottom = ''; ai.style.width = ''; ai.style.height = '';
+      ai.classList.remove('expanded');
+      dock.appendChild(ai);
+    }
+  } else {
+    if (ai.parentElement !== document.body) {
+      document.body.appendChild(ai);
+    }
+  }
+}
+
 function toggleCompanionMode(forceState) {
   const on = typeof forceState === 'boolean' ? forceState : !document.body.classList.contains('companion-mode');
   document.body.classList.toggle('companion-mode', on);
@@ -1737,6 +1870,7 @@ function toggleCompanionMode(forceState) {
     btn.textContent = on ? '🖥 展开画布' : '🧲 伴随模式';
     btn.className = on ? 'btn green' : 'btn';
   }
+  syncAiPanelPlacement();
   try { localStorage.setItem('probepilot_companion_mode', on ? '1' : '0'); } catch (_) {}
   if (on) {
     cancelCameraAnim();
@@ -2137,15 +2271,15 @@ async function locateTargetFromChat(target) {
   if (appState.autoCloseup) animateTwoStageCloseup(appState.activeStepOverride);
   else renderPcbSvg(appState.activeStepOverride, false);
   if (target.red_probe) {
-    const rTxt = `${target.designator}.${target.pad} (${target.net || '测点'})`;
-    document.getElementById('lbl-red').textContent = rTxt;
-    const cr = document.getElementById('comp-lbl-red'); if (cr) cr.textContent = rTxt;
+    document.getElementById('lbl-red').textContent = `${target.designator}.${target.pad} (${target.net || '测点'})`;
   }
   if (target.black_probe) {
-    const bTxt = `${target.black_probe.designator}.${target.black_probe.pad || '1'} (${target.black_probe.net || 'GND'})`;
-    document.getElementById('lbl-black').textContent = bTxt;
-    const cb = document.getElementById('comp-lbl-black'); if (cb) cb.textContent = bTxt;
+    document.getElementById('lbl-black').textContent = `${target.black_probe.designator}.${target.black_probe.pad || '1'} (${target.black_probe.net || 'GND'})`;
   }
+  updateCompanionProbeTiles(
+    target.red_probe || { designator: target.designator, pad: target.pad, net: target.net },
+    target.black_probe
+  );
   const vm = appState.eda3dMode ? '3d' : '2d';
   setEdaSyncLabel(vm === '3d' ? `⏳ 3D飞抵 ${target.designator}.${target.pad}...` : `⏳ 定位 ${target.designator}.${target.pad}...`);
   const res = await apiPost('/api/eda/highlight', { designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe, view_mode: vm });
@@ -2230,7 +2364,10 @@ async function searchSubstitutes() {
 }
 
 window.addEventListener('resize', () => {
-  if (appState.loaded) renderPcbSvg(getCurrentDisplayStep(), true);
+  syncAiPanelPlacement();
+  if (appState.loaded && !document.body.classList.contains('companion-mode')) {
+    renderPcbSvg(getCurrentDisplayStep(), true);
+  }
 });
 
 let bridgeUiSeq = 0;
