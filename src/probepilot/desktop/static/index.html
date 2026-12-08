@@ -1364,11 +1364,11 @@ async function searchSubstitutes() {
   }).join('');
 }
 
-// Auto-init on launch
+// Auto-init on launch: prefer syncing the user's live EasyEDA Pro project; never hijack with dummy cases
 window.addEventListener('DOMContentLoaded', async () => {
   await refreshStatus();
-  if (appState.builtinCases['case01_stm32_blink']) {
-    await loadBuiltinCase('case01_stm32_blink');
+  if (appState.aliveEdaSessionId) {
+    await loadActiveEdaProject();
   }
   await searchSubstitutes();
 });

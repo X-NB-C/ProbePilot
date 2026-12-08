@@ -253,6 +253,7 @@ return {
         black_probe: dict[str, Any] | None = None,
         keep_open: bool = True,
         session_id: str | None = None,
+        auto_open: bool = False,
     ) -> dict[str, Any]:
         """Select, zoom, and draw native EasyEDA Pro red/cyan pad markers on the real PCB canvas."""
         reused = bool(session_id)
@@ -260,6 +261,12 @@ return {
             norm_path = Path(project_path).resolve()
             session_id, reused = self._find_matching_session(norm_path)
             if not session_id:
+                if not auto_open:
+                    return {
+                        "ok": False,
+                        "reason": "当前工程尚未在嘉立创EDA中打开（已仅在软件内高亮，不会擅自弹出陌生工程窗口）。",
+                        "designators": designators,
+                    }
                 if norm_path.suffix.lower() in (".epro", ".epro2"):
                     return {
                         "ok": False,
