@@ -24,7 +24,7 @@ class VendorSpec:
 
 # All 10+ registered competition vendors + local Ollama open-source models
 VENDOR_PRESETS: dict[str, VendorSpec] = {
-    "deepseek": VendorSpec("deepseek", "DeepSeek", "openai_compat", "https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY"),
+    "deepseek": VendorSpec("deepseek", "DeepSeek", "openai_compat", "https://api.deepseek.com", "deepseek-flash", "DEEPSEEK_API_KEY"),
     "qwen": VendorSpec("qwen", "通义千问 (Qwen)", "openai_compat", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY"),
     "glm": VendorSpec("glm", "智谱 (GLM)", "openai_compat", "https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "ZHIPU_API_KEY"),
     "kimi": VendorSpec("kimi", "月之暗面 (Kimi)", "openai_compat", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
@@ -139,8 +139,10 @@ class LlmProviderClient:
         body: dict[str, Any] = {
             "model": self.model,
             "messages": full_msgs,
+            "stream": False,
         }
-        if "reasoner" not in self.model.lower():
+        low_model = self.model.lower()
+        if "reasoner" not in low_model and "v4-pro" not in low_model:
             body["temperature"] = 0.2
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         resp = _http_post_json(url, body, headers, self.timeout_sec)

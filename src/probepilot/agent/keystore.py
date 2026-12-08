@@ -106,7 +106,7 @@ def get_public_llm_status(workspace_root: Path | None = None) -> dict[str, Any]:
         raw_key = entry.get("api_key") or os.environ.get(spec.api_key_env) or ""
         configured = bool(raw_key) or vid == "ollama"
         model_choices = (
-            ["deepseek-chat", "deepseek-reasoner"]
+            ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"]
             if vid == "deepseek"
             else [spec.default_model]
         )
