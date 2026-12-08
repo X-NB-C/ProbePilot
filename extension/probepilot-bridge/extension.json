@@ -3,7 +3,7 @@
   "uuid": "7c4e91f0a2b84d658c3e1b9a4f7d20e6",
   "displayName": "ProbePilot 智测领航 · 实时表笔与AI硬件联调",
   "description": "打通嘉立创EDA专业版与 ProbePilot 桌面端：毫秒级 2D 焊盘红青双圈高亮、3D 视角飞抵、内置红黑动画表笔与 UT61E+ 万用表实时读数浮窗，以及画布点击双向联动。",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "X-NB-C",
   "engines": {
     "eda": "^2.2.0"

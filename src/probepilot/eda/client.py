@@ -448,7 +448,8 @@ async function resolvePin(probe) {{
 const redPin = await resolvePin(redProbe);
 const blackPin = await resolvePin(blackProbe);
 
-// Step 1: Zoom tightly onto the target component via native zoomToSelectedPrimitives (crisp magnification!)
+// Step 1: Zoom smoothly to frame BOTH Red & Black pads with room for animated Red/Black multimeter probes!
+let bounds = null;
 let zoomIds = [];
 if (redPin && redPin.compId) {{
   zoomIds.push(redPin.compId);
@@ -460,13 +461,29 @@ if (redPin && redPin.compId) {{
   }}
 }}
 
-let bounds = null;
-if (zoomIds.length > 0) {{
+if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
+  const rx = redPin.x, ry = redPin.y;
+  const hasBlk = Boolean(blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number');
+  const bx = hasBlk ? blackPin.x : rx - 90;
+  const by = hasBlk ? blackPin.y : ry;
+  const cx = hasBlk ? (rx + bx) / 2 : rx;
+  const cy = hasBlk ? (ry + by) / 2 : ry;
+  const padSpan = hasBlk ? Math.hypot(rx - bx, ry - by) : 90;
+  const probeUnit = Math.max(65, Math.min(padSpan * 0.95, 220));
+  const halfX = Math.max(Math.abs(rx - bx) * 0.65 + probeUnit * 1.45, 220);
+  const halfY = Math.max(Math.abs(ry - by) * 0.65 + probeUnit * 1.55, 210);
+  if (eda.dmt_EditorControl.zoomToRegion) {{
+    bounds = await eda.dmt_EditorControl.zoomToRegion(cx - halfX, cx + halfX, cy + halfY + probeUnit * 0.45, cy - halfY * 0.75, tabId);
+  }} else if (zoomIds.length > 0) {{
+    await eda.pcb_SelectControl.doSelectPrimitives(zoomIds);
+    bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
+  }}
+}} else if (zoomIds.length > 0) {{
   await eda.pcb_SelectControl.doSelectPrimitives(zoomIds);
   bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId);
 }}
 
-// Step 2: Lock final selection specifically onto the exact target pad (not the whole component body)
+// Step 2: Lock final selection specifically onto the exact target pad
 const selectIds = [];
 if (redPin && redPin.padId) selectIds.push(redPin.padId);
 if (selectIds.length === 0) selectIds.push(...zoomIds);
@@ -477,33 +494,85 @@ if (selectIds.length > 0) {{
   selOk = await eda.pcb_SelectControl.doSelectPrimitives(selectIds);
 }}
 
-// Step 3: Draw tight native RED double-ring on exact RED probe pad + CYAN ring on exact BLACK GND pad
+// Step 3: Render LIVE animated Red & Black multimeter probes directly onto EasyEDA Pro's real PCB pads!
 let redMarkerOk = false;
 let blackMarkerOk = false;
 if (redPin && typeof redPin.x === 'number' && typeof redPin.y === 'number') {{
-  redMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
-    [
-      {{ type: 'circle', x: redPin.x, y: redPin.y, r: 22 }},
-      {{ type: 'circle', x: redPin.x, y: redPin.y, r: 10 }},
-      {{ type: 'point', x: redPin.x, y: redPin.y }}
-    ],
-    {{ r: 255, g: 30, b: 30, alpha: 1 }},
-    4,
-    false,
-    tabId
-  );
-}}
-if (blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number') {{
-  blackMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(
-    [
-      {{ type: 'circle', x: blackPin.x, y: blackPin.y, r: 22 }},
-      {{ type: 'point', x: blackPin.x, y: blackPin.y }}
-    ],
-    {{ r: 0, g: 215, b: 255, alpha: 1 }},
-    4,
-    false,
-    tabId
-  );
+  const rx = redPin.x, ry = redPin.y;
+  const hasBlk = Boolean(blackPin && typeof blackPin.x === 'number' && typeof blackPin.y === 'number');
+  const bx = hasBlk ? blackPin.x : null;
+  const by = hasBlk ? blackPin.y : null;
+  const padSpan = hasBlk ? Math.hypot(rx - bx, ry - by) : 100;
+  const u = Math.max(60, Math.min(padSpan * 0.9, 190));
+  const rDir = (!hasBlk || rx >= bx) ? 1 : -1;
+  const bDir = -rDir;
+  const needleLen = u * 0.42;
+  const handleLen = u * 0.92;
+  const guardW = u * 0.16;
+
+  async function drawProbeFrame(liftFrac, ringScale) {{
+    await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
+    const lift = liftFrac * u * 0.95;
+    // Direction unit vectors pointing up-and-outward from each pad
+    const rUx = rDir * 0.46, rUy = 0.888;
+    const bUx = bDir * 0.46, bUy = 0.888;
+    // Perpendicular vectors for finger guard flange
+    const rPx = -rUy, rPy = rUx;
+    const bPx = -bUy, bPy = bUx;
+
+    const r0x = rx + rUx * lift, r0y = ry + rUy * lift;
+    const r1x = r0x + rUx * needleLen, r1y = r0y + rUy * needleLen;
+    const r2x = r1x + rUx * handleLen, r2y = r1y + rUy * handleLen;
+    const r3x = r2x + rDir * u * 0.42, r3y = r2y + u * 0.25;
+
+    const needles = [{{ type: 'line', startX: r0x, startY: r0y, endX: r1x, endY: r1y }}];
+    const redBody = [
+      {{ type: 'line', startX: r1x, startY: r1y, endX: r2x, endY: r2y }},
+      {{ type: 'line', startX: r1x - rPx * guardW, startY: r1y - rPy * guardW, endX: r1x + rPx * guardW, endY: r1y + rPy * guardW }},
+      {{ type: 'circle', x: rx, y: ry, r: Math.max(6, u * 0.10) }},
+      {{ type: 'circle', x: rx, y: ry, r: Math.max(12, u * 0.23 * ringScale) }},
+    ];
+    const redWire = [{{ type: 'line', startX: r2x, startY: r2y, endX: r3x, endY: r3y }}];
+
+    const blkBody = [];
+    const blkWire = [];
+    if (hasBlk) {{
+      const b0x = bx + bUx * lift, b0y = by + bUy * lift;
+      const b1x = b0x + bUx * needleLen, b1y = b0y + bUy * needleLen;
+      const b2x = b1x + bUx * handleLen, b2y = b1y + bUy * handleLen;
+      const b3x = b2x + bDir * u * 0.42, b3y = b2y + u * 0.25;
+      needles.push({{ type: 'line', startX: b0x, startY: b0y, endX: b1x, endY: b1y }});
+      blkBody.push(
+        {{ type: 'line', startX: b1x, startY: b1y, endX: b2x, endY: b2y }},
+        {{ type: 'line', startX: b1x - bPx * guardW, startY: b1y - bPy * guardW, endX: b1x + bPx * guardW, endY: b1y + bPy * guardW }},
+        {{ type: 'circle', x: bx, y: by, r: Math.max(6, u * 0.10) }},
+        {{ type: 'circle', x: bx, y: by, r: Math.max(12, u * 0.22 * ringScale) }},
+      );
+      blkWire.push({{ type: 'line', startX: b2x, startY: b2y, endX: b3x, endY: b3y }});
+    }}
+
+    await eda.dmt_EditorControl.generateIndicatorMarkers(needles, {{ r: 248, g: 250, b: 252, alpha: 1 }}, 3, false, tabId);
+    redMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(redBody, {{ r: 239, g: 52, b: 52, alpha: 1 }}, 9, false, tabId);
+    await eda.dmt_EditorControl.generateIndicatorMarkers(redWire, {{ r: 220, g: 38, b: 38, alpha: 0.78 }}, 3, false, tabId);
+    if (hasBlk) {{
+      blackMarkerOk = await eda.dmt_EditorControl.generateIndicatorMarkers(blkBody, {{ r: 56, g: 189, b: 248, alpha: 1 }}, 9, false, tabId);
+      await eda.dmt_EditorControl.generateIndicatorMarkers(blkWire, {{ r: 14, g: 165, b: 233, alpha: 0.78 }}, 3, false, tabId);
+    }}
+  }}
+
+  // 6-frame smooth touchdown animation right on EasyEDA Pro's real PCB canvas!
+  const frames = [
+    [1.00, 0.55],
+    [0.62, 0.72],
+    [0.28, 0.88],
+    [0.06, 1.18],
+    [0.00, 1.32],
+    [0.00, 1.00],
+  ];
+  for (let i = 0; i < frames.length; i++) {{
+    await drawProbeFrame(frames[i][0], frames[i][1]);
+    if (i < frames.length - 1) await new Promise(r => setTimeout(r, 50));
+  }}
 }}
 
 return {{

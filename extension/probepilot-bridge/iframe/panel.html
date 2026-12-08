@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ProbePilot 智测领航 · 实时表笔联调</title>
+<title>ProbePilot 迷你仪表台</title>
 <style>
   :root {
     --bg: #080d18;
@@ -24,237 +24,198 @@
     display: flex; flex-direction: column;
   }
   .top {
-    padding: 8px 12px; background: #0c1424; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+    padding: 7px 10px; background: #0c1424; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0;
   }
-  .title { font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #475569; }
+  .title { font-size: 12px; font-weight: 800; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .title span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #475569; flex-shrink: 0; }
   .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
   .btn {
     background: var(--surface-2); color: var(--text); border: 1px solid #35507a;
-    border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
+    border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 700; cursor: pointer;
   }
   .btn:hover { border-color: var(--accent); }
   .btn.active { background: #15803d; border-color: #22c55e; color: #fff; }
-  .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
 
-  /* Animated Dual-Probe Live Stage inside EasyEDA Pro! */
-  .probe-stage {
-    position: relative; height: 180px; flex-shrink: 0;
-    background: radial-gradient(circle at 50% 65%, #0c2c22 0%, #061217 68%, #04080f 100%);
-    border-bottom: 1px solid var(--border); overflow: hidden;
-    perspective: 700px;
-  }
-  .pcb-mini-deck {
-    position: absolute; left: 50%; bottom: 18px; width: 290px; height: 96px;
-    transform: translateX(-50%) rotateX(52deg);
-    background: linear-gradient(135deg, #0b4a33 0%, #073323 100%);
-    border: 2px solid #22c55e; border-radius: 8px;
-    box-shadow: 0 18px 26px rgba(0, 0, 0, 0.8), 0 6px 0 #06281c;
-  }
-  .pad-glow {
-    position: absolute; width: 16px; height: 16px; border-radius: 50%; top: 42px;
-    transform: translate(-50%, -50%);
-  }
-  .pad-glow.blk { left: 95px; background: #0f172a; border: 2.5px solid #38bdf8; box-shadow: 0 0 14px #38bdf8; }
-  .pad-glow.red { left: 195px; background: #ef4444; border: 2.5px solid #fff; box-shadow: 0 0 16px #ef4444; }
-  .probe-svg {
-    position: absolute; bottom: 48px; width: 62px; height: 126px; pointer-events: none;
-    filter: drop-shadow(2px 6px 6px rgba(0,0,0,0.7));
-    transition: transform 0.35s cubic-bezier(.22,1,.36,1);
-  }
-  .probe-svg.blk { left: calc(50% - 76px); transform-origin: 31px 126px; transform: rotate(-22deg); }
-  .probe-svg.red { left: calc(50% + 14px); transform-origin: 31px 126px; transform: rotate(22deg); }
-  @keyframes miniTouch {
-    0% { transform: translateY(-22px) rotate(var(--ang)); }
-    65% { transform: translateY(2px) rotate(var(--ang)); }
-    100% { transform: translateY(0) rotate(var(--ang)); }
-  }
-  .probe-svg.blk.touch { --ang: -22deg; animation: miniTouch 0.48s cubic-bezier(.22,1,.36,1); }
-  .probe-svg.red.touch { --ang: 22deg; animation: miniTouch 0.48s cubic-bezier(.22,1,.36,1); }
-
-  .probe-tags {
-    position: absolute; left: 10px; right: 10px; top: 8px;
-    display: flex; justify-content: space-between; gap: 6px;
-  }
-  .ptag {
-    background: rgba(8,15,29,0.88); border-radius: 7px; padding: 4px 8px;
-    font-size: 11px; font-family: Consolas, monospace; font-weight: 700;
-  }
-  .ptag.blk { border: 1px solid rgba(56,189,248,0.6); color: #7dd3fc; }
-  .ptag.red { border: 1px solid rgba(239,68,68,0.7); color: #fca5a5; }
-
-  /* UT61E+ Live LCD Bar */
-  .lcd-bar {
-    margin: 8px 10px; padding: 8px 12px; flex-shrink: 0;
+  .lcd {
+    margin: 8px 9px 6px; padding: 8px 10px; flex-shrink: 0;
     background: #04110b; border: 1.5px solid #155336; border-radius: 8px;
-    display: flex; align-items: center; justify-content: space-between; font-family: Consolas, monospace;
+    font-family: Consolas, monospace;
   }
-  .lcd-val { font-size: 24px; font-weight: 800; color: #4ade80; text-shadow: 0 0 10px rgba(74,222,128,.4); }
-  .lcd-meta { text-align: right; font-size: 10px; color: #86efac; }
+  .lcd-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+  .lcd-val { font-size: 22px; font-weight: 800; color: #4ade80; text-shadow: 0 0 10px rgba(74,222,128,.35); }
+  .lcd-mode { font-size: 10px; color: #86efac; }
+  .probes-bar {
+    margin: 0 9px 6px; display: flex; gap: 6px; flex-shrink: 0;
+  }
+  .pchip {
+    flex: 1; font-size: 11px; font-family: Consolas, monospace; font-weight: 700;
+    padding: 4px 6px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pchip.red { background: rgba(239,68,68,.16); color: #fca5a5; border: 1px solid rgba(239,68,68,.55); }
+  .pchip.blk { background: rgba(56,189,248,.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,.48); }
 
-  /* Steps List */
-  .steps-wrap { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
+  .warn-box {
+    margin: 0 9px 6px; padding: 7px 9px; border-radius: 7px; font-size: 11px; line-height: 1.45;
+    background: rgba(180,83,9,.24); border: 1px solid #d97706; color: #fde68a; display: none; flex-shrink: 0;
+  }
+
+  .steps { flex: 1; overflow-y: auto; padding: 0 9px 8px; }
   .step-row {
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
-    padding: 8px 10px; margin-bottom: 6px; cursor: pointer; transition: all .14s;
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
+    padding: 6px 8px; margin-bottom: 5px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
   }
   .step-row:hover { border-color: var(--accent); background: #1c2c4a; }
   .step-row.active { border-color: var(--accent); background: #193052; box-shadow: 0 0 0 1px rgba(56,189,248,.35); }
-  .step-l { min-width: 0; }
-  .step-t { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .step-p { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: Consolas, monospace; }
-  .badge { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: #1e3a5f; color: #7dd3fc; font-weight: 700; flex-shrink: 0; }
+  .step-t { font-size: 11.5px; font-weight: 700; }
+  .step-p { font-size: 10.5px; color: var(--muted); font-family: Consolas, monospace; }
+  .badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #1e3a5f; color: #7dd3fc; font-weight: 700; flex-shrink: 0; }
 </style>
 </head>
 <body>
   <div class="top">
-    <div class="title"><span id="dot-conn" class="dot"></span><span id="proj-name">连接 ProbePilot...</span></div>
-    <div style="display:flex;gap:5px;">
-      <button class="btn active" id="btn-2d" onclick="setMode('2d')">📐 2D</button>
-      <button class="btn" id="btn-3d" onclick="setMode('3d')">🧊 3D</button>
-      <button class="btn primary" onclick="refreshState()">↻</button>
+    <div class="title"><span id="dot" class="dot"></span><span id="proj">连接 ProbePilot...</span></div>
+    <div style="display:flex;gap:4px;">
+      <button class="btn active" id="b2d" onclick="setMode('2d')" title="在真实2D PCB焊盘上落下动画红黑表笔">2D表笔</button>
+      <button class="btn" id="b3d" onclick="setMode('3d')" title="飞抵3D预览对应焊盘">3D视角</button>
+      <button class="btn" onclick="pushSel()" title="同步当前选中器件到 ProbePilot">📌</button>
     </div>
   </div>
 
-  <!-- Live Animated Dual Multimeter Probes Stage -->
-  <div class="probe-stage">
-    <div class="probe-tags">
-      <div class="ptag blk" id="tag-blk">⚫ GND</div>
-      <div class="ptag red" id="tag-red">🔴 待选测点</div>
-    </div>
-    <div class="pcb-mini-deck">
-      <div class="pad-glow blk"></div>
-      <div class="pad-glow red"></div>
-    </div>
-    <!-- Black Probe SVG -->
-    <svg id="svg-blk" class="probe-svg blk" viewBox="0 0 62 126">
-      <rect x="23" y="14" width="16" height="58" rx="3" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.5"/>
-      <rect x="17" y="70" width="28" height="7" rx="3.5" fill="#0f172a" stroke="#64748b"/>
-      <rect x="26" y="77" width="10" height="16" fill="#0f172a"/>
-      <polygon points="28.5,93 33.5,93 31,126" fill="#e2e8f0"/>
-    </svg>
-    <!-- Red Probe SVG -->
-    <svg id="svg-red" class="probe-svg red" viewBox="0 0 62 126">
-      <rect x="23" y="14" width="16" height="58" rx="3" fill="#dc2626" stroke="#fca5a5" stroke-opacity="0.6"/>
-      <rect x="17" y="70" width="28" height="7" rx="3.5" fill="#991b1b" stroke="#fca5a5"/>
-      <rect x="26" y="77" width="10" height="16" fill="#991b1b"/>
-      <polygon points="28.5,93 33.5,93 31,126" fill="#ffffff"/>
-    </svg>
-  </div>
-
-  <!-- Live UT61E+ LCD -->
-  <div class="lcd-bar">
-    <div class="lcd-val" id="lcd-val">---.---</div>
-    <div class="lcd-meta">
-      <div id="lcd-mode">UNI-T UT61E+</div>
-      <div id="lcd-exp">等待万用表实时数据</div>
+  <div class="lcd">
+    <div class="lcd-row">
+      <div class="lcd-val" id="lcd-val">---.---</div>
+      <div class="lcd-mode" id="lcd-mode">UT61E+</div>
     </div>
   </div>
 
-  <!-- Step Selector List -->
-  <div class="steps-wrap" id="steps-wrap">
-    <div style="font-size:12px;color:#8aa0bd;padding:12px 4px;line-height:1.6;">
-      正在连接本机 <code>127.0.0.1:8765</code>...<br/>
-      请确保已启动 ProbePilot 桌面端（<code>start_probepilot.bat</code>）。
+  <div class="probes-bar">
+    <div class="pchip red" id="tag-red">🔴 待选测点</div>
+    <div class="pchip blk" id="tag-blk">⚫ GND</div>
+  </div>
+
+  <div class="warn-box" id="warn-box"></div>
+
+  <div class="steps" id="steps-wrap">
+    <div style="font-size:11px;color:#8aa0bd;padding:8px 2px;line-height:1.5;">
+      正在通过官方 MessageBus 连接 ProbePilot 桌面端...<br/>
+      点任意步骤将直接在右侧真实 PCB 焊盘上落下红/黑动画表笔。
     </div>
   </div>
 
 <script>
-const BASE = 'http://127.0.0.1:8765';
+const TOPIC_STATE = 'probepilot_state';
+const TOPIC_UI_CMD = 'probepilot_ui_cmd';
 let viewMode = '2d';
-let lastStepIdx = -1;
-let cachedSteps = [];
+let curIdx = 0;
+let curSteps = [];
+
+function sendCmd(payload) {
+  try {
+    if (typeof eda !== 'undefined' && eda.sys_MessageBus && eda.sys_MessageBus.publish) {
+      eda.sys_MessageBus.publish(TOPIC_UI_CMD, payload);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 
 function setMode(m) {
   viewMode = m;
-  document.getElementById('btn-2d').className = 'btn' + (m === '2d' ? ' active' : '');
-  document.getElementById('btn-3d').className = 'btn' + (m === '3d' ? ' active' : '');
-  if (lastStepIdx >= 0) selectStep(lastStepIdx);
+  document.getElementById('b2d').className = 'btn' + (m === '2d' ? ' active' : '');
+  document.getElementById('b3d').className = 'btn' + (m === '3d' ? ' active' : '');
+  sendCmd({ action: 'select_step', step_index: curIdx, view_mode: viewMode });
 }
 
-function triggerTouchAnim() {
-  ['svg-blk', 'svg-red'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.classList.remove('touch');
-    void el.offsetWidth;
-    el.classList.add('touch');
-  });
+function pushSel() {
+  sendCmd({ action: 'push_selected' });
 }
 
-async function selectStep(idx) {
-  lastStepIdx = idx;
-  triggerTouchAnim();
+function selectStep(idx) {
+  curIdx = idx;
   renderSteps();
-  try {
-    await fetch(BASE + '/api/bridge/select_step', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ step_index: idx, view_mode: viewMode }),
-    });
-  } catch (_) {}
+  sendCmd({ action: 'select_step', step_index: idx, view_mode: viewMode });
 }
 
 function renderSteps() {
   const box = document.getElementById('steps-wrap');
-  if (!cachedSteps.length) {
-    box.innerHTML = '<div style="font-size:12px;color:#8aa0bd;padding:12px 4px;">请在 ProbePilot 桌面端同步或打开工程。</div>';
+  if (!curSteps.length) {
+    box.innerHTML = '<div style="font-size:11px;color:#8aa0bd;padding:8px 2px;">请先在 ProbePilot 桌面端点击「⚡ 同步EDA」。</div>';
     return;
   }
-  const active = cachedSteps[lastStepIdx] || cachedSteps[0];
+  const active = curSteps[curIdx] || curSteps[0];
   if (active) {
     const rp = active.red_probe;
     const bp = active.black_probe;
     document.getElementById('tag-red').textContent = rp ? `🔴 ${rp.designator}.${rp.pad || '1'} (${rp.net || ''})` : '🔴 测点';
-    document.getElementById('tag-blk').textContent = bp ? `⚫ ${bp.designator}.${bp.pad || '1'} (${bp.net || 'GND'})` : '⚫ GND';
-    const exp = active.expected || {};
-    document.getElementById('lcd-exp').textContent = exp.nominal !== undefined ? `目标 ${exp.nominal}V` : (exp.min ? `目标 >${exp.min}${exp.unit || ''}` : active.title);
+    document.getElementById('tag-blk').textContent = bp ? `⚫ ${bp.designator}.${bp.pad || '1'}` : '⚫ GND';
   }
-  box.innerHTML = cachedSteps.map((s, i) => {
+  box.innerHTML = curSteps.map((s, i) => {
     const pin = s.red_probe ? `${s.red_probe.designator}.${s.red_probe.pad || '1'}` : '';
-    const exp = s.expected?.nominal !== undefined ? `${s.expected.nominal}V` : (s.expected?.min ? `>${s.expected.min}${s.expected.unit}` : '');
+    const exp = s.expected && s.expected.nominal !== undefined ? `${s.expected.nominal}V` : (s.expected && s.expected.min ? `>${s.expected.min}${s.expected.unit}` : '');
     return `
-      <div class="step-row ${i === lastStepIdx ? 'active' : ''}" onclick="selectStep(${i})">
-        <div class="step-l">
+      <div class="step-row ${i === curIdx ? 'active' : ''}" onclick="selectStep(${i})">
+        <div style="min-width:0;">
           <div class="step-t">${s.net_name || s.title}</div>
-          <div class="step-p">🔴 ${pin} · ⚫ ${s.black_probe ? (s.black_probe.designator + '.' + (s.black_probe.pad || '1')) : 'GND'}</div>
+          <div class="step-p">🔴 ${pin}</div>
         </div>
-        <span class="badge">${exp || s.step_id.replace('STEP_','')}</span>
+        <span class="badge">${exp || s.step_id.replace('STEP_', '')}</span>
       </div>
     `;
   }).join('');
 }
 
-async function refreshState() {
-  try {
-    const r = await fetch(BASE + '/api/bridge/state');
-    const data = await r.json();
-    if (!data.ok) return;
-    document.getElementById('dot-conn').className = 'dot ok';
-    document.getElementById('proj-name').textContent = data.project_name || 'ProbePilot 已连';
-    if (data.latest_dmm) {
-      const d = data.latest_dmm;
-      document.getElementById('lcd-val').textContent = d.overload ? `OL ${d.unit}` : `${d.display_raw} ${d.unit}`;
-      document.getElementById('lcd-mode').textContent = `UT61E+ · ${d.mode}`;
+function applyState(st) {
+  if (!st) return;
+  const dot = document.getElementById('dot');
+  const warn = document.getElementById('warn-box');
+  if (st.connected) {
+    dot.className = 'dot ok';
+    warn.style.display = 'none';
+    document.getElementById('proj').textContent = st.project_name || 'ProbePilot 已连';
+  } else {
+    dot.className = 'dot';
+    document.getElementById('proj').textContent = '未连接 ProbePilot';
+    if (st.error_hint) {
+      warn.style.display = 'block';
+      warn.textContent = st.error_hint;
     }
-    const newSteps = data.steps || [];
-    const idxChanged = typeof data.selected_step_index === 'number' && data.selected_step_index !== lastStepIdx;
-    cachedSteps = newSteps;
-    if (idxChanged) {
-      lastStepIdx = data.selected_step_index;
-      triggerTouchAnim();
-    }
+  }
+  if (st.latest_dmm) {
+    const d = st.latest_dmm;
+    document.getElementById('lcd-val').textContent = d.overload ? `OL ${d.unit}` : `${d.display_raw} ${d.unit}`;
+    document.getElementById('lcd-mode').textContent = `UT61E+ · ${d.mode}`;
+  }
+  if (Array.isArray(st.steps)) {
+    curSteps = st.steps;
+    if (typeof st.selected_step_index === 'number') curIdx = st.selected_step_index;
     renderSteps();
-  } catch (_) {
-    document.getElementById('dot-conn').className = 'dot';
-    document.getElementById('proj-name').textContent = '未连接 (127.0.0.1:8765)';
   }
 }
 
-refreshState();
-setInterval(refreshState, 650);
+function initBus() {
+  try {
+    if (typeof eda !== 'undefined' && eda.sys_MessageBus && eda.sys_MessageBus.subscribe) {
+      eda.sys_MessageBus.subscribe(TOPIC_STATE, applyState);
+      sendCmd({ action: 'request_state' });
+      return;
+    }
+  } catch (_) {}
+  // Fallback direct localhost polling if opened outside EasyEDA sandbox
+  async function directPoll() {
+    try {
+      const r = await fetch('http://127.0.0.1:8765/api/bridge/state');
+      const d = await r.json();
+      if (d && d.ok) applyState({ connected: true, ...d });
+    } catch (_) {}
+  }
+  directPoll();
+  setInterval(directPoll, 800);
+}
+
+initBus();
 </script>
 </body>
 </html>
