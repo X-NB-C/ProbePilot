@@ -6,6 +6,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -230,6 +231,28 @@ class TestProbePilotCore(unittest.TestCase):
                 loaded = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(loaded["ok"])
             self.assertEqual(loaded["summary"]["board_type"], "stm32_board")
+
+            # Loading MCU-less LDO board must reject /api/mcu/control with NO_MCU_DETECTED (HTTP 400)
+            req_ldo = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/project/load",
+                data=json.dumps({"path": str(CASES_DIR / "case03_ldo_power")}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req_ldo, timeout=8) as resp:
+                self.assertEqual(json.loads(resp.read().decode("utf-8"))["summary"]["board_type"], "ldo_power_board")
+
+            req_mcu = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/mcu/control",
+                data=json.dumps({"family": "stm32", "pin_name": "PC13", "mode": "blink"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(req_mcu, timeout=8)
+            self.assertEqual(ctx.exception.code, 400)
+            err_body = json.loads(ctx.exception.read().decode("utf-8"))
+            self.assertEqual(err_body.get("code"), "NO_MCU_DETECTED")
         finally:
             srv.shutdown()
             srv.server_close()

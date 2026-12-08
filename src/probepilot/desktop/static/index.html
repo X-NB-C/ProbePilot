@@ -920,6 +920,47 @@ function renderProject() {
   document.getElementById('proj-type').textContent = typeMap[d.summary.board_type] || d.summary.board_type;
   document.getElementById('proj-summary').textContent = d.plan.summary;
   renderStepsList();
+  updateMcuPanelState();
+}
+
+function updateMcuPanelState() {
+  stopBlink();
+  const d = appState.loaded;
+  const badge = document.getElementById('mcu-transport');
+  const title = document.getElementById('led-status-title');
+  const sub = document.getElementById('led-status-sub');
+  const cmd = document.getElementById('mcu-wire-cmd');
+  if (!d) return;
+
+  const mcus = d.summary.mcus || [];
+  const leds = d.summary.leds || [];
+  const mcuLeds = leds.filter(l => l.control_type === 'mcu_gpio');
+
+  if (mcus.length === 0) {
+    badge.textContent = '无主控芯片';
+    badge.className = 'badge cold';
+    title.textContent = '⚠️ 未检测到单片机 / 控制芯片';
+    const pwrLedTxt = leds.length
+      ? `检测到非受控电源指示灯（${leds.map(l => l.led_designator).join(', ')}），请直接上电观察并用万用表实测。`
+      : '当前工程为纯电源/模拟电路板（无 STM32/ESP32 等主控），不支持烧录口控灯。';
+    sub.textContent = pwrLedTxt;
+    cmd.textContent = 'N/A — 当前板卡未检测到 MCU，烧录口控灯已自动锁定拦截。';
+  } else if (mcuLeds.length === 0) {
+    const m = mcus[0];
+    badge.textContent = `${m.family.toUpperCase()} (无受控LED)`;
+    badge.className = 'badge cold';
+    title.textContent = `已识别主控 ${m.designator} (${m.part})，但未发现 GPIO 受控 LED`;
+    sub.textContent = '网表中未追踪到该 MCU 引脚驱动的 LED 链路，避免盲目翻转未知引脚。';
+    cmd.textContent = `MCU=${m.part} · 未绑定受控 LED 引脚`;
+  } else {
+    const m = mcus[0];
+    const l = mcuLeds[0];
+    badge.textContent = `${m.family.toUpperCase()} · ${l.mcu_pin_name || 'GPIO'} 就绪`;
+    badge.className = 'badge pass';
+    title.textContent = `已自动锁定：${m.designator}(${m.part}) → ${l.led_designator} (${l.mcu_pin_name})`;
+    sub.textContent = `有效电平：${l.active_level === 'low' ? '低电平点亮' : '高电平点亮'}，点击下方按钮启动 1Hz 同频闪烁并与实物对比。`;
+    cmd.textContent = `待下发：${m.family.toUpperCase()} ${l.mcu_pin_name} → ${l.led_designator}`;
+  }
 }
 
 function renderStepsList() {
@@ -1354,9 +1395,31 @@ function stopBlink() {
 async function triggerMcuBlink(mode) {
   if (!appState.loaded) { alert('请先加载工程'); return; }
   stopBlink();
-  const mcuStep = appState.loaded.plan.steps.find(s => s.mcu_action) || appState.loaded.plan.steps[appState.selectedStepIdx];
-  const act = (mcuStep && mcuStep.mcu_action) || { family: 'stm32', pin_name: 'PC13', active_level: 'low', freq_hz: 1.0 };
-  const color = (mcuStep && mcuStep.expected && mcuStep.expected.led_color) || 'green';
+
+  const mcus = appState.loaded.summary.mcus || [];
+  if (mcus.length === 0) {
+    document.getElementById('mcu-transport').textContent = '无主控拦截';
+    document.getElementById('mcu-transport').className = 'badge fail';
+    document.getElementById('led-status-title').textContent = '❌ 无法控灯：未检测到单片机 / 控制芯片';
+    document.getElementById('led-status-sub').textContent =
+      `已通读工程「${appState.loaded.summary.project_name}」，全板共 ${appState.loaded.summary.component_count} 个器件，未发现 STM32 / ESP32 / CH32 等主控芯片。`;
+    document.getElementById('mcu-wire-cmd').textContent = 'BLOCKED: NO_MCU_DETECTED (已拦截无效 SWD/UART 控灯指令)';
+    return;
+  }
+
+  const mcuStep = appState.loaded.plan.steps.find(s => s.mcu_action);
+  if (!mcuStep || !mcuStep.mcu_action) {
+    const m = mcus[0];
+    document.getElementById('mcu-transport').textContent = '无受控LED';
+    document.getElementById('mcu-transport').className = 'badge fail';
+    document.getElementById('led-status-title').textContent = `⚠️ 已识别 ${m.part}，但网表中无 GPIO 驱动的 LED`;
+    document.getElementById('led-status-sub').textContent = '未在网表中追踪到连接该 MCU GPIO 的指示灯，已阻止盲目输出电平。';
+    document.getElementById('mcu-wire-cmd').textContent = 'BLOCKED: NO_MCU_LED_FOUND';
+    return;
+  }
+
+  const act = mcuStep.mcu_action;
+  const color = (mcuStep.expected && mcuStep.expected.led_color) || 'green';
 
   const res = await apiPost('/api/mcu/control', {
     family: act.family,
@@ -1367,9 +1430,15 @@ async function triggerMcuBlink(mode) {
     port: appState.esp32Port,
     led_color: color,
   });
-  if (!res.ok) return;
+  if (!res.ok) {
+    document.getElementById('mcu-transport').textContent = res.code || '已拦截';
+    document.getElementById('mcu-transport').className = 'badge fail';
+    document.getElementById('led-status-title').textContent = '❌ ' + (res.error || '烧录口控灯被拦截');
+    return;
+  }
   const r = res.result;
   document.getElementById('mcu-transport').textContent = r.transport;
+  document.getElementById('mcu-transport').className = 'badge pass';
   document.getElementById('mcu-wire-cmd').textContent = r.wire_command;
   document.getElementById('led-status-sub').textContent = r.message;
 

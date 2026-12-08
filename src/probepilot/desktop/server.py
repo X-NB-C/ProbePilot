@@ -465,6 +465,37 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     return
 
                 if path == "/api/mcu/control":
+                    with state.lock:
+                        ir = state.active_ir
+                    if ir is not None and ir.topology is not None and len(ir.topology.mcus) == 0:
+                        pwr_leds = [l.led_designator for l in ir.topology.leds]
+                        extra = (
+                            f"（检测到非受控电源指示灯 {', '.join(pwr_leds)}，请直接上电目视核对或用万用表测量）"
+                            if pwr_leds
+                            else "（本板为纯电源/模拟硬件板，请使用万用表/示波器与 AI 副驾调试）"
+                        )
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "code": "NO_MCU_DETECTED",
+                                "error": f"当前工程「{ir.project_name}」中未检测到任何 MCU / 单片机控制芯片，已拦截无效的烧录口控灯操作{extra}。",
+                            },
+                            status=400,
+                        )
+                        return
+                    if ir is not None and ir.topology is not None:
+                        mcu_leds = [l for l in ir.topology.leds if l.control_type == "mcu_gpio"]
+                        if not mcu_leds and not body.get("force_pin"):
+                            mcu_names = ", ".join(f"{m.designator}({m.part})" for m in ir.topology.mcus)
+                            self._send_json(
+                                {
+                                    "ok": False,
+                                    "code": "NO_MCU_LED_FOUND",
+                                    "error": f"已识别主控 {mcu_names}，但在网表中未发现由其 GPIO 驱动的 LED 指示灯，已阻止盲目翻转引脚。",
+                                },
+                                status=400,
+                            )
+                            return
                     res = control_mcu_led(
                         family=str(body.get("family") or "stm32"),
                         pin_name=str(body.get("pin_name") or "PC13"),
