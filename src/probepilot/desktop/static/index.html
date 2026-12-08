@@ -965,6 +965,8 @@ function renderStepsList() {
 function selectStep(idx, triggerEda = true) {
   if (!appState.loaded || !appState.loaded.plan.steps.length) return;
   appState.selectedStepIdx = idx;
+  appState.highlightFaults = [];
+  document.getElementById('lbl-hl-wrap').style.display = 'none';
   const step = appState.loaded.plan.steps[idx];
   renderStepsList();
   renderPcbSvg(step);
@@ -983,7 +985,7 @@ function selectStep(idx, triggerEda = true) {
   document.getElementById('detail-instruction').textContent = step.instruction;
   document.getElementById('detail-safety').textContent = step.safety_tip ? ('🛡 ' + step.safety_tip) : '';
 
-  if (triggerEda && appState.edaConnected && document.getElementById('chk-auto-eda').checked) {
+  if (triggerEda && document.getElementById('chk-auto-eda').checked) {
     highlightInEda(false);
   }
 }
@@ -1124,6 +1126,7 @@ async function highlightInEda(showPopup = true) {
   lbl.textContent = '⏳ 定位中...';
   const res = await apiPost('/api/eda/highlight', { designators: des, red_probe: step.red_probe || null, black_probe: step.black_probe || null });
   if (res.ok && res.result && res.result.ok) {
+    appState.edaConnected = true;
     const v = res.result.value || {};
     lbl.textContent = v.redPin ? `✅ 已锁 ${v.redPin.designator}.${v.redPin.padNumber}` : '✅ EDA已定位';
   } else {
