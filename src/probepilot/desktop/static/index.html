@@ -402,6 +402,17 @@
   .pin-chip:hover { background: #dc2626; color: #fff; }
 
   /* TAB 2 & TAB 3 Full Scrollable Pages */
+  .tool-trace-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .tool-trace-item {
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px;
+    font-size: 11px; font-family: Consolas, monospace;
+    background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.38); color: #a7f3d0;
+  }
+  .tool-trace-item.err {
+    background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.4); color: #fecaca;
+  }
+  .tool-trace-name { font-weight: 700; color: #38bdf8; flex-shrink: 0; }
+
   .page-scroll { flex: 1; overflow-y: auto; padding: 16px 20px; width: 100%; }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
   .vendor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
@@ -958,15 +969,20 @@
     </div>
   </div>
   <div class="ai-float-quick">
+    <span class="q-chip" onclick="sendQuickPrompt('帮我探测一下芯片状态、片内有没有程序，并实测 LED1 当前的真实闪烁频率。')">🔌 查芯片与程序</span>
+    <span class="q-chip" onclick="sendQuickPrompt('帮我把 LED1 以 2Hz 频率闪烁起来，让我核对板子指示灯。')">💡 AI控灯2Hz</span>
+    <span class="q-chip" onclick="sendQuickPrompt('请停止闪灯，恢复片内原程序运行。')">⏹ 停止控灯</span>
     <span class="q-chip" onclick="sendQuickPrompt('请结合真实器件和网表，用精炼要点拆解这块板子的电路原理架构和上电调试重点。')">🧠 解读整板</span>
-    <span class="q-chip" onclick="sendQuickPrompt('结合当前测试步骤和万用表实时读数，判断是否正常？下一步该测哪个具体引脚（写明 位号.脚号）？')">📊 析实测数</span>
-    <span class="q-chip" onclick="sendQuickPrompt('如果当前测试点电压异常，请按真实网表给出 3 步具体万用表排查顺序（写明 位号.脚号）。')">🔧 异常排查</span>
-    <span class="q-chip" onclick="sendQuickPrompt('列出当前板卡最核心的几颗有源芯片及其关键供电/测试引脚。')">🔍 核心芯片</span>
+    <span class="q-chip" onclick="sendQuickPrompt('帮我读取一下万用表当前实时数值，结合当前测试步骤判断是否正常？')">📊 测表分析</span>
   </div>
   <div id="chat-box" class="ai-float-body">
     <div class="msg ai">
-      👋 我是 <strong>ProbePilot 硬件调试副驾</strong>。<br/>
-      提问会自动携带当前板卡的<strong>真实网表</strong>与<strong>万用表实时读数</strong>；回复里的 <span class="inline-pin">位号.脚号</span> 都可直接点击，原版嘉立创EDA 会立刻放大并用红/青圈锁定该焊盘！
+      👋 我是 <strong>ProbePilot 硬件调试 AI Agent</strong>，已接入真实硬件工具链！<br/>
+      你可以直接用自然语言指挥我动手：<br/>
+      • <strong>「帮我查芯片里有没有程序，测一下 LED1 频率」</strong><br/>
+      • <strong>「把 LED1 用 2Hz 闪起来」</strong> / <strong>「常亮 LED2」</strong> / <strong>「停下来恢复原程序」</strong><br/>
+      • <strong>「帮我读一下万用表」</strong> / <strong>「烧录 led_blink.hex」</strong><br/>
+      回复里的 <span class="inline-pin">位号.脚号</span> 点一下即可高亮定位原理图或嘉立创EDA焊盘！
     </div>
   </div>
   <div class="ai-float-foot">
@@ -2591,14 +2607,22 @@ function sendQuickPrompt(text) {
   sendCopilotMessage();
 }
 
-function appendChatBubble(role, text, locateTargets = [], metaText = '') {
+function appendChatBubble(role, text, locateTargets = [], metaText = '', toolCalls = []) {
   const box = document.getElementById('chat-box');
   const div = document.createElement('div');
   div.className = 'msg ' + (role === 'user' ? 'user' : 'ai');
   if (role === 'user') {
     div.textContent = text;
   } else {
-    div.innerHTML = renderAiMarkdownWithPins(text, locateTargets);
+    let traceHtml = '';
+    if (toolCalls && toolCalls.length) {
+      traceHtml = '<div class="tool-trace-list">' + toolCalls.map(tc => {
+        const icon = tc.ok ? '⚡' : '⚠️';
+        const cls = tc.ok ? '' : ' err';
+        return `<div class="tool-trace-item${cls}"><span>${icon}</span><span class="tool-trace-name">${escapeHtml(tc.name)}</span><span>${escapeHtml(tc.summary || '')}</span></div>`;
+      }).join('') + '</div>';
+    }
+    div.innerHTML = traceHtml + renderAiMarkdownWithPins(text, locateTargets);
     div.querySelectorAll('.inline-pin').forEach(el => {
       const t = locateTargets[Number(el.dataset.tidx)];
       if (t) el.onclick = () => locateTargetFromChat(t);
@@ -2667,6 +2691,82 @@ async function locateTargetFromChat(target) {
     ? `${vm === '3d' ? '🧊 3D已飞抵' : '✅ 2D已锁'} ${target.designator}.${target.pad}` : `📌 已标 ${target.designator}.${target.pad}`);
 }
 
+function applyAiUiActions(actions) {
+  if (!actions || !actions.length) return;
+  actions.forEach(act => {
+    if (!act || !act.action) return;
+    if (act.action === 'swd_probe' && act.data) {
+      const res = act.data;
+      const fwTag = res.has_firmware ? '📦片内有程序' : '⚠️空片';
+      const wireEl = document.getElementById('mcu-wire-cmd');
+      if (wireEl) wireEl.textContent = `✅ ${res.chip_detected} (${res.core}) | ${res.firmware_summary}`;
+      document.getElementById('mcu-transport').textContent = `SWD在线 · ${fwTag}`;
+      document.getElementById('mcu-transport').className = 'tag ' + (res.has_firmware ? 'pass' : 'cold');
+      document.getElementById('dot-swd').className = 'dot ok';
+      document.getElementById('txt-swd').textContent = 'SWD已连';
+      document.getElementById('led-status-sub').textContent = res.firmware_summary || '';
+    } else if (act.action === 'mcu_monitor' && act.data) {
+      const res = act.data;
+      const wireEl = document.getElementById('mcu-wire-cmd');
+      if (wireEl) wireEl.textContent = res.summary || '';
+      document.getElementById('led-status-title').textContent = res.measured_freq_hz > 0.05
+        ? `AI实测原程序: ${res.pin_name} @ ${res.measured_freq_hz}Hz` : `AI实测原程序: ${res.pin_name} 未翻转`;
+      document.getElementById('led-status-sub').textContent = res.summary || '';
+    } else if (act.action === 'mcu_led') {
+      stopBlink();
+      // Sync dropdown selections to match AI's target LED & frequency
+      const mcuLeds = getSortedMcuLeds();
+      const idx = mcuLeds.findIndex(l =>
+        (l.led_designator || '').toUpperCase() === String(act.led_designator || '').toUpperCase()
+        || (l.mcu_pin_name || '').toUpperCase() === String(act.pin_name || '').toUpperCase()
+      );
+      const sel = document.getElementById('mcu-led-select');
+      if (sel && idx >= 0) sel.value = String(idx);
+      const fsel = document.getElementById('mcu-freq-select');
+      if (fsel && act.freq_hz) {
+        const matchOpt = Array.from(fsel.options).find(o => Math.abs(Number(o.value) - Number(act.freq_hz)) < 0.05);
+        if (matchOpt) fsel.value = matchOpt.value;
+      }
+      const color = act.color || 'green';
+      const ledEl = document.getElementById('virtual-led');
+      const badge = document.getElementById('mcu-transport');
+      badge.textContent = act.transport === 'swd_live' ? '🤖 AI真机SSE锁相' : (act.transport || 'AI控灯');
+      badge.className = 'tag ' + (act.transport === 'swd_live' ? 'pass' : 'cold');
+      const wireEl = document.getElementById('mcu-wire-cmd');
+      if (wireEl) wireEl.textContent = act.wire_command || '';
+      if (act.mode === 'blink') {
+        document.getElementById('led-status-title').textContent = `🤖 AI控制 ${act.led_designator} (${act.pin_name}) @ ${act.freq_hz}Hz`;
+        document.getElementById('led-status-sub').textContent = act.message || '';
+        if (act.transport === 'swd_live') {
+          ledEl.className = 'virtual-led on ' + color;
+          const es = new EventSource('/api/mcu/stream');
+          appState.blinkStream = es;
+          es.onmessage = (ev) => {
+            try {
+              const st = JSON.parse(ev.data);
+              if (st && st.running) ledEl.className = 'virtual-led' + (st.led_on ? (' on ' + color) : '');
+            } catch (_) {}
+          };
+        } else {
+          let on = true;
+          ledEl.className = 'virtual-led on ' + color;
+          appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, Math.round(500 / Math.max(Number(act.freq_hz) || 1, 0.2)));
+        }
+      } else if (act.mode === 'on') {
+        ledEl.className = 'virtual-led on ' + color;
+        document.getElementById('led-status-title').textContent = `🤖 AI已常亮 ${act.led_designator} (${act.pin_name})`;
+        document.getElementById('led-status-sub').textContent = act.message || '';
+      } else {
+        ledEl.className = 'virtual-led';
+        document.getElementById('led-status-title').textContent = '🤖 AI已停止控灯（原程序恢复运行）';
+        document.getElementById('led-status-sub').textContent = act.message || '';
+      }
+    } else if (act.action === 'locate' && act.designator) {
+      locateTargetFromChat({ designator: act.designator, pad: act.pad || '1', net: '' });
+    }
+  });
+}
+
 async function sendCopilotMessage() {
   const input = document.getElementById('chat-input');
   const q = input.value.trim();
@@ -2681,10 +2781,14 @@ async function sendCopilotMessage() {
     const res = await apiPost('/api/ai/chat', {
       question: q, history: appState.chatHistory, active_step: activeStep,
       vendor_id: document.getElementById('active-vendor-select').value || null,
+      serial_port: appState.esp32Port || null,
     });
     if (!res.ok) { appendChatBubble('ai', '❌ ' + (res.error || '调用失败')); return; }
     appState.chatHistory.push({ role: 'user', content: q }, { role: 'assistant', content: res.reply });
-    appendChatBubble('ai', res.reply, res.locate_targets || [], `${res.model} · ${res.latency_ms}ms`);
+    const toolCount = (res.tool_calls || []).length;
+    const meta = `${res.model} · ${res.latency_ms}ms` + (toolCount ? ` · ⚡执行${toolCount}次硬件工具` : '');
+    appendChatBubble('ai', res.reply, res.locate_targets || [], meta, res.tool_calls || []);
+    applyAiUiActions(res.ui_actions || []);
   } finally { btn.disabled = false; btn.textContent = '发送'; }
 }
 

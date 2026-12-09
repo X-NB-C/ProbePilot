@@ -8,6 +8,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from probepilot.agent.hardware_tools import (
+    HARDWARE_TOOLS_SPEC_TEXT,
+    HardwareToolContext,
+    execute_hardware_tool,
+)
 from probepilot.agent.keystore import resolve_vendor_credentials
 from probepilot.agent.providers import LlmProviderClient
 from probepilot.eda.models import BoardIR
@@ -191,12 +196,69 @@ def _lookup_component_ci(ir: BoardIR, des_upper: str):
     return None
 
 
-_COPILOT_SYSTEM_PROMPT = """你是 ProbePilot（智测领航）的资深硬件调试 AI 副驾，正在协助硬件工程师实测一块真实的嘉立创EDA电路板。
+_COPILOT_SYSTEM_PROMPT = (
+    """你是 ProbePilot（智测领航）的资深硬件调试 AI Agent（硬件副驾），正在协助硬件工程师实测一块真实的电路板。
 工作原则：
-1. 严格基于提供的【真实电路板上下文（器件、引脚网表、电源轨、当前步骤、万用表实时读数）】作答，严禁编造不存在的位号或引脚！
-2. 当建议用户用万用表/示波器测量或排查某个器件时，请使用标准的 `位号.脚号` 写法（例如 `C12.2`、`U8.4`、`R1.1`），界面会自动将其渲染为可点击的嘉立创EDA红圈定位按钮！
+1. 严格基于提供的【真实电路板上下文（器件、引脚网表、电源轨、MCU/LED引脚、万用表实时读数）】作答，严禁编造不存在的位号或引脚！
+2. 当建议用户用万用表/示波器测量或排查某个器件时，请使用标准的 `位号.脚号` 写法（例如 `C12.2`、`U8.4`、`R1.1`），界面会自动将其渲染为可点击的红圈定位按钮！
 3. 回答要像一线资深硬件老兵：精炼、直接、有条理，先给结论与安全提示，再给具体测点与预期值。
+
 """
+    + HARDWARE_TOOLS_SPEC_TEXT
+)
+
+_TOOL_CALL_PAT = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    for m in _TOOL_CALL_PAT.finditer(text or ""):
+        raw = m.group(1).strip()
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("name"):
+            args = obj.get("arguments")
+            calls.append((str(obj["name"]).strip(), args if isinstance(args, dict) else {}))
+    return calls
+
+
+def _strip_tool_calls(text: str) -> str:
+    return _TOOL_CALL_PAT.sub("", text or "").strip()
+
+
+def _try_offline_hardware_intent(question: str, tool_ctx: HardwareToolContext | None) -> list[dict[str, Any]]:
+    """Allow direct natural-language hardware commands even in zero-cost offline mode."""
+    if tool_ctx is None:
+        return []
+    q = question.strip()
+    qu = q.upper()
+    executed: list[dict[str, Any]] = []
+
+    if any(k in q for k in ("读芯片", "探测芯片", "查芯片", "有没有程序", "片内程序")):
+        executed.append(execute_hardware_tool("probe_swd_chip", {}, tool_ctx))
+    if any(k in q for k in ("测原程序", "原程序频率", "测频", "闪得对不对")):
+        m_t = re.search(r"(LED\d+|P[A-K]\d{1,2})", qu)
+        executed.append(execute_hardware_tool("monitor_gpio_pin", {"target": m_t.group(1) if m_t else ""}, tool_ctx))
+    if any(k in q for k in ("万用表", "量电压", "读电压", "测电压")):
+        executed.append(execute_hardware_tool("read_multimeter", {}, tool_ctx))
+    if any(k in q for k in ("停", "关灯", "熄灭", "恢复运行")) and any(k in q for k in ("灯", "LED", "闪", "运行")):
+        m_t = re.search(r"(LED\d+|P[A-K]\d{1,2})", qu)
+        executed.append(execute_hardware_tool("control_led", {"target": m_t.group(1) if m_t else "", "mode": "off"}, tool_ctx))
+    elif any(k in q for k in ("闪", "控灯", "点灯", "点亮", "常亮", "亮起来")):
+        m_t = re.search(r"(LED\d+|P[A-K]\d{1,2})", qu)
+        m_f = re.search(r"(\d+(?:\.\d+)?)\s*HZ", qu)
+        mode = "on" if ("常亮" in q or ("点亮" in q and "闪" not in q)) else "blink"
+        freq = float(m_f.group(1)) if m_f else 1.0
+        executed.append(
+            execute_hardware_tool(
+                "control_led",
+                {"target": m_t.group(1) if m_t else "", "mode": mode, "freq_hz": freq},
+                tool_ctx,
+            )
+        )
+    return executed
 
 
 def ask_hardware_copilot(
@@ -207,12 +269,35 @@ def ask_hardware_copilot(
     latest_dmm: dict[str, Any] | None = None,
     vendor_id: str | None = None,
     workspace_root: Path | None = None,
+    tool_ctx: HardwareToolContext | None = None,
 ) -> dict[str, Any]:
-    """Chat with the configured LLM (e.g. DeepSeek) grounded on live PCB netlist + DMM data."""
+    """Chat with the configured LLM (e.g. DeepSeek) with real-hardware ReAct tool-calling."""
     vid, api_key, model, base_url = resolve_vendor_credentials(vendor_id, workspace_root)
     ctx = build_compact_board_context(ir, active_step=active_step, latest_dmm=latest_dmm)
+    eff_tool_ctx = tool_ctx or HardwareToolContext(ir=ir)
 
     if vid == "offline" or (not api_key and vid != "ollama"):
+        executed = _try_offline_hardware_intent(question, eff_tool_ctx)
+        if executed:
+            lines = ["✅ 【本地硬件 Agent 已直接执行】"]
+            for t in executed:
+                icon = "✅" if t["ok"] else "❌"
+                lines.append(f"- {icon} `{t['name']}`：{t['summary']}")
+            reply = "\n".join(lines)
+            return {
+                "ok": True,
+                "reply": reply,
+                "locate_targets": extract_locate_targets(reply, ir),
+                "tool_calls": [
+                    {"name": t["name"], "arguments": t["arguments"], "ok": t["ok"], "summary": t["summary"]}
+                    for t in executed
+                ],
+                "ui_actions": [t["ui_sync"] for t in executed if t.get("ui_sync")],
+                "engine": "offline_agent",
+                "model": "deterministic",
+                "latency_ms": 5,
+            }
+
         # Helpful offline engineering response using real BoardIR
         ic_list = ", ".join(f"{x['des']}({x['mpn']})" for x in ctx["active_ics"][:8] if x["mpn"]) or "无显著有源芯片"
         rail_list = ", ".join(
@@ -226,17 +311,19 @@ def ask_hardware_copilot(
             else "当前万用表暂无实时读数"
         )
         reply = (
-            f"【离线本地引擎回复】（如需 DeepSeek 深度电路推理，请点击顶部「🤖 多模型 AI 引擎」填入 DeepSeek API Key 并设为默认）\n\n"
+            f"【离线本地引擎回复】（如需 DeepSeek 深度电路推理，请点击顶部「🤖 AI 模型」填入 DeepSeek API Key 并设为默认）\n\n"
             f"• 当前板卡：**{ir.project_name}**（共 {len(ir.components)} 个器件，{len(ir.nets)} 条网络）\n"
             f"• 关键电源轨：{rail_list}\n"
             f"• 核心芯片/有源器件：{ic_list}\n"
             f"• {dmm_str}\n\n"
-            f"针对你的问题「{question}」：建议先对照左侧测试计划完成断电冷测与主供电轨核对，接入 DeepSeek 后即可对任意模拟/数字子电路做原理级深度答疑。"
+            f"💡 你也可以直接对我下指令，例如：「读芯片」「让 LED1 以 2Hz 闪烁」「常亮 LED2」「停止闪灯」「测原程序频率」。"
         )
         return {
             "ok": True,
             "reply": reply,
             "locate_targets": extract_locate_targets(reply, ir),
+            "tool_calls": [],
+            "ui_actions": [],
             "engine": "offline_local",
             "model": "deterministic",
             "latency_ms": 2,
@@ -246,7 +333,10 @@ def ask_hardware_copilot(
     client = LlmProviderClient(vendor_id=vid, api_key=api_key, model=model, base_url=base_url, timeout_sec=60.0)
     ctx_block = "【当前真实电路板与仪表上下文 JSON】\n" + json.dumps(ctx, ensure_ascii=False)
 
-    msgs: list[dict[str, str]] = [{"role": "user", "content": ctx_block}, {"role": "assistant", "content": "已读取该电路板的真实器件、引脚网表与当前仪表状态，请提问。"}]
+    msgs: list[dict[str, str]] = [
+        {"role": "user", "content": ctx_block},
+        {"role": "assistant", "content": "已读取电路板真实器件、引脚网表与硬件工具列表，随时可直接控制板卡并回答问题。"},
+    ]
     for turn in (history or [])[-6:]:
         role = "assistant" if turn.get("role") == "assistant" else "user"
         content = str(turn.get("content") or "").strip()
@@ -254,12 +344,59 @@ def ask_hardware_copilot(
             msgs.append({"role": role, "content": content})
     msgs.append({"role": "user", "content": question})
 
-    reply = client.chat_text(_COPILOT_SYSTEM_PROMPT, msgs)
+    executed_tools: list[dict[str, Any]] = []
+    final_reply = ""
+    max_rounds = 4
+
+    for _round in range(max_rounds):
+        raw_reply = client.chat_text(_COPILOT_SYSTEM_PROMPT, msgs)
+        calls = _extract_tool_calls(raw_reply)
+        if not calls:
+            final_reply = raw_reply.strip()
+            break
+
+        tool_result_blocks: list[str] = []
+        for tool_name, tool_args in calls[:4]:
+            res = execute_hardware_tool(tool_name, tool_args, eff_tool_ctx)
+            executed_tools.append(res)
+            compact_res = {"ok": res["ok"], "summary": res["summary"], "result": res["result"]}
+            tool_result_blocks.append(
+                f"<tool_result name=\"{tool_name}\">\n{json.dumps(compact_res, ensure_ascii=False)}\n</tool_result>"
+            )
+
+        msgs.append({"role": "assistant", "content": raw_reply})
+        msgs.append(
+            {
+                "role": "user",
+                "content": (
+                    "\n".join(tool_result_blocks)
+                    + "\n以上是真实硬件执行返回结果。如果还需要继续执行下一步工具可再输出 `<tool_call>`；"
+                    "如果已经完成用户要求，请直接用精炼中文汇总结果，不要重复调用同一工具。"
+                ),
+            }
+        )
+        final_reply = _strip_tool_calls(raw_reply)
+    else:
+        if not final_reply and executed_tools:
+            final_reply = "\n".join(
+                f"{'✅' if t['ok'] else '❌'} `{t['name']}`：{t['summary']}" for t in executed_tools
+            )
+
+    if not final_reply and executed_tools:
+        final_reply = "\n".join(
+            f"{'✅' if t['ok'] else '❌'} `{t['name']}`：{t['summary']}" for t in executed_tools
+        )
+
     ms = int((time.perf_counter() - t0) * 1000)
     return {
         "ok": True,
-        "reply": reply,
-        "locate_targets": extract_locate_targets(reply, ir),
+        "reply": final_reply,
+        "locate_targets": extract_locate_targets(final_reply, ir),
+        "tool_calls": [
+            {"name": t["name"], "arguments": t["arguments"], "ok": t["ok"], "summary": t["summary"]}
+            for t in executed_tools
+        ],
+        "ui_actions": [t["ui_sync"] for t in executed_tools if t.get("ui_sync")],
         "engine": f"llm:{vid}",
         "model": client.model,
         "latency_ms": ms,

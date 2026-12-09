@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 from probepilot import __version__
 from probepilot.agent.copilot import ask_hardware_copilot, generate_ai_enhanced_plan
 from probepilot.agent.diagnoser import diagnose_hardware_issue
+from probepilot.agent.hardware_tools import HardwareToolContext
 from probepilot.agent.keystore import get_public_llm_status, resolve_vendor_credentials, save_vendor_config
 from probepilot.agent.providers import LlmProviderClient, list_supported_vendors
 from probepilot.bom.substitute import find_hard_constraint_substitutes, verify_board_design_and_bom
@@ -931,6 +932,23 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     if not question:
                         self._send_json({"ok": False, "error": "请输入问题内容"}, status=400)
                         return
+                    def _ai_highlight_eda(des: str, pad: str | None) -> dict[str, Any]:
+                        if ir.pcb_geometry.get("source_kind") == "pdf_schematic":
+                            return {"ok": True, "mode": "pdf_schematic", "designator": des, "pad": pad}
+                        cli_det = detect_lceda_cli()
+                        if not cli_det.found:
+                            return {"ok": False, "reason": "未检测到嘉立创EDA专业版"}
+                        client = EasyEdaCliClient(cli_det.executable)
+                        red_p = {"designator": des, "pad": pad or "1"}
+                        r = client.highlight_probe_targets([des], red_probe=red_p, black_probe=None, view_mode="2d")
+                        return {"ok": r.ok, "value": r.value, "error": r.error}
+
+                    tool_ctx = HardwareToolContext(
+                        ir=ir,
+                        poll_dmm_fn=state.poll_ut61e,
+                        highlight_eda_fn=_ai_highlight_eda,
+                        serial_port=str(body.get("serial_port") or "") or None,
+                    )
                     res = ask_hardware_copilot(
                         ir=ir,
                         question=question,
@@ -939,6 +957,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         latest_dmm=state.latest_dmm_reading,
                         vendor_id=body.get("vendor_id") or None,
                         workspace_root=root,
+                        tool_ctx=tool_ctx,
                     )
                     self._send_json(res)
                     return

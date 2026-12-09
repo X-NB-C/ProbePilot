@@ -393,6 +393,41 @@ class TestProbePilotCore(unittest.TestCase):
             plan = generate_debug_plan(ir)
             self.assertTrue(any(s.phase == "mcu_control" and s.mcu_action.get("pin_name") == "PE9" for s in plan.steps))
 
+    def test_ai_hardware_agent_tool_calling_and_offline_dispatch(self) -> None:
+        from probepilot.agent.copilot import _extract_tool_calls, _strip_tool_calls, ask_hardware_copilot
+        from probepilot.agent.hardware_tools import HardwareToolContext, execute_hardware_tool
+        from probepilot.mcu.controller import stop_live_swd_blink
+
+        calls = _extract_tool_calls(
+            '正在查硬件\n<tool_call>{"name": "probe_swd_chip", "arguments": {}}</tool_call>\n'
+            '<tool_call>{"name": "control_led", "arguments": {"target": "LED1", "mode": "blink", "freq_hz": 2}}</tool_call>'
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], "probe_swd_chip")
+        self.assertEqual(calls[1][1]["freq_hz"], 2)
+        self.assertEqual(_strip_tool_calls('好<tool_call>{"name":"x"}</tool_call>'), "好")
+
+        ir = parse_eprj3(CASES_DIR / "case01_stm32_blink")
+        # Offline tool execution: locate_component + read_multimeter (mocked)
+        ctx = HardwareToolContext(
+            ir=ir,
+            poll_dmm_fn=lambda: {"connected": True, "reading": {"mode": "DCV", "display_raw": "3.302", "unit": "V"}},
+        )
+        r_dmm = execute_hardware_tool("read_multimeter", {}, ctx)
+        self.assertTrue(r_dmm["ok"])
+        self.assertIn("3.302", r_dmm["summary"])
+
+        r_loc = execute_hardware_tool("locate_component", {"designator": "LED1", "pad": "1"}, ctx)
+        self.assertTrue(r_loc["ok"])
+        self.assertEqual(r_loc["ui_sync"]["action"], "locate")
+
+        # Offline natural-language intent dispatch via ask_hardware_copilot
+        res = ask_hardware_copilot(ir=ir, question="帮我读一下万用表电压", vendor_id="offline", tool_ctx=ctx)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["engine"], "offline_agent")
+        self.assertTrue(any(t["name"] == "read_multimeter" for t in res["tool_calls"]))
+        stop_live_swd_blink()
+
 
 if __name__ == "__main__":
     unittest.main()

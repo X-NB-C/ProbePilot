@@ -833,3 +833,31 @@ def control_mcu_led(
         wire_command=wire_cmd.strip(),
         expected_animation=expected_anim,
     )
+
+
+def read_swd_memory(address: int, count: int = 1) -> dict[str, Any]:
+    """Read 1..8 32-bit aligned MCU registers/memory words over SWD (non-invasive)."""
+    try:
+        from pyocd.core.helpers import ConnectHelper  # type: ignore
+    except ImportError:
+        return {"ok": False, "error": "未安装 pyocd。"}
+    n = max(1, min(int(count), 8))
+    addr = int(address) & ~0x3
+    _LIVE_BLINKER.stop()
+    try:
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override="cortex_m",
+            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "error": "未检测到在线 SWD 烧录器。"}
+        with session:
+            target = session.target
+            words = [
+                {"addr": f"0x{addr + i * 4:08X}", "value": f"0x{target.read32(addr + i * 4):08X}"}
+                for i in range(n)
+            ]
+            return {"ok": True, "probe": str(session.probe.description), "words": words}
+    except Exception as exc:
+        return {"ok": False, "error": f"SWD 读取 0x{addr:08X} 失败：{exc}"}
