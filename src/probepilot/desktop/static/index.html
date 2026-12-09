@@ -574,6 +574,7 @@
       </div>
     </div>
     <div class="pane-left-scroll">
+      <div id="pdf-modules-box" class="verdict" style="display:none;margin-top:0;margin-bottom:8px;padding:7px 8px;"></div>
       <div id="ai-blocks-box" class="verdict" style="display:none;margin-top:0;margin-bottom:8px;"></div>
       <div id="steps-list">
         <div style="font-size:12px;color:var(--muted);padding:12px 6px;line-height:1.6;">
@@ -586,7 +587,7 @@
   <!-- CENTER: FIXED FULL-HEIGHT PCB CANVAS (NEVER SCROLLS!) -->
   <section class="pane-center">
     <div class="hud-top">
-      <div class="hud-group">
+      <div class="hud-group" id="hud-pcb-tools">
         <button class="btn icon-only" onclick="captureRealEdaImage(false)" title="同步原版嘉立创EDA 1:1 渲染实图">🖼 实图</button>
         <button class="btn icon-only" onclick="togglePcbRenderMode()" title="在原版实图与矢量走线图之间切换">📐 矢量</button>
         <button class="btn green icon-only" id="btn-auto-closeup" onclick="toggleAutoCloseup()" title="点击步骤时先展示全板总览再平滑放大到红/黑焊盘特写">🔍 自动特写</button>
@@ -594,12 +595,17 @@
         <button class="btn green icon-only" id="btn-probes-toggle" onclick="toggleProbesVisible()" title="显示或隐藏红/黑动画万用表表笔">🖊 表笔</button>
         <button class="btn icon-only" onclick="resetPcbZoom()" title="重置画布缩放、居中与3D倾角">↺</button>
       </div>
-      <div class="hud-group">
+      <div class="hud-group" id="hud-pdf-pages" style="display:none;flex-wrap:wrap;max-width:72%;"></div>
+      <div class="hud-group" id="hud-eda-sync">
         <label style="font-size:11px;color:#86efac;cursor:pointer;display:inline-flex;align-items:center;gap:4px;" title="点击左侧步骤时自动在原版嘉立创EDA放大并高亮焊盘">
           <input type="checkbox" id="chk-auto-eda" checked /> 自动联动EDA
         </label>
         <button class="btn icon-only" id="btn-eda-3d-mode" onclick="toggleEda3dMode()" title="切换联动原版嘉立创EDA的 2D 焊盘红圈模式 或 3D 视角飞抵模式">EDA:2D</button>
         <button class="btn primary icon-only" onclick="highlightInEda(true)" title="立即在原版嘉立创EDA定位当前测点">📌 定位EDA</button>
+      </div>
+      <div class="hud-group" id="hud-pdf-badge" style="display:none;">
+        <span style="font-size:11px;color:#7dd3fc;font-weight:700;">📄 PDF 原理图模式 · 滚轮缩放 / 点击步骤自动翻页红框高亮</span>
+        <button class="btn icon-only" onclick="resetPcbZoom()" title="重置原理图缩放与居中">↺</button>
       </div>
     </div>
 
@@ -955,14 +961,15 @@
 <div id="fs-modal" class="modal-mask" onclick="if(event.target===this) closeFileModal()">
   <div class="modal-box">
     <div class="modal-head">
-      <strong>📁 打开嘉立创EDA工程（支持 `.eprj3` / `.epro` / `.epro2`）</strong>
+      <strong>📁 打开工程 / 开发板资料包（支持 `.eprj3` / `.epro` / `.epro2` / `PDF原理图` / `资料文件夹`）</strong>
       <button class="btn" onclick="closeFileModal()">关闭</button>
     </div>
     <div style="padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <button class="btn" onclick="browseDir('')">💻 磁盘</button>
       <button class="btn" id="btn-fs-up" onclick="browseParent()">⬆ 上级</button>
-      <input id="fs-path-input" style="flex:1;min-width:220px;" placeholder="粘贴 .eprj3 / .epro 路径回车加载" onkeydown="if(event.key==='Enter') goFsInput()" />
-      <button class="btn primary" onclick="goFsInput()">加载</button>
+      <input id="fs-path-input" style="flex:1;min-width:220px;" placeholder="粘贴 .eprj3 / .epro / .pdf 或开发板资料文件夹路径" onkeydown="if(event.key==='Enter') goFsInput(false)" />
+      <button class="btn" onclick="goFsInput(false)">进入</button>
+      <button class="btn green" onclick="goFsInput(true)" title="直接把当前输入的路径作为工程或开发板资料包加载">📦 加载此路径</button>
     </div>
     <div id="fs-shortcuts" style="padding:8px 16px 0;display:flex;gap:6px;flex-wrap:wrap;"></div>
     <div id="fs-list" class="modal-body"></div>
@@ -993,6 +1000,8 @@ const appState = {
   boardYaw: -14,
   showProbes: true,
   autoCloseup: true,
+  pdfPage: 0,
+  pdfFocusKey: '',
   camAnimId: 0,
   camStageTimer: null,
   lastProbeKey: '',
@@ -1208,11 +1217,11 @@ let fsParentDir = '';
 async function pickLocalProject() { document.getElementById('fs-modal').classList.add('open'); await browseDir(''); }
 function closeFileModal() { document.getElementById('fs-modal').classList.remove('open'); }
 async function browseParent() { await browseDir(fsParentDir || ''); }
-async function goFsInput() {
+async function goFsInput(forceLoad = false) {
   const val = document.getElementById('fs-path-input').value.trim().replace(/^["']|["']$/g, '');
   if (!val) { await browseDir(''); return; }
   const low = val.toLowerCase();
-  if (low.endsWith('.eprj3') || low.endsWith('.epro') || low.endsWith('.epro2')) {
+  if (forceLoad || low.endsWith('.eprj3') || low.endsWith('.epro') || low.endsWith('.epro2') || low.endsWith('.pdf')) {
     closeFileModal(); await loadProjectPath(val); return;
   }
   await browseDir(val);
@@ -1233,11 +1242,13 @@ async function browseDir(dirPath) {
   res.entries.forEach(item => {
     const div = document.createElement('div');
     div.className = 'fs-item' + (item.has_eprj3 ? ' eprj' : '');
-    if (item.kind === 'eprj3_file') {
-      div.innerHTML = `<span>📄 <strong>${item.name}</strong></span><button class="btn green">加载</button>`;
+    if (item.kind === 'eprj3_file' || item.kind === 'pdf_file') {
+      const tag = item.kind === 'pdf_file' ? '<span class="tag mcu">PDF原理图</span>' : '<span class="tag pass">EDA工程</span>';
+      div.innerHTML = `<span>📄 <strong>${item.name}</strong> ${tag}</span><button class="btn green">加载</button>`;
       div.onclick = async () => { closeFileModal(); await loadProjectPath(item.path); };
-    } else if (item.kind === 'eprj3_dir') {
-      div.innerHTML = `<span>📦 <strong>${item.name}</strong> <span class="tag pass">工程</span></span><div class="row"><button class="btn green b-open">加载</button><button class="btn b-in">进入</button></div>`;
+    } else if (item.kind === 'eprj3_dir' || item.kind === 'devboard_dir') {
+      const badge = item.kind === 'devboard_dir' ? '<span class="tag mcu">开发板资料包</span>' : '<span class="tag pass">EDA工程</span>';
+      div.innerHTML = `<span>📦 <strong>${item.name}</strong> ${badge}</span><div class="row"><button class="btn green b-open">加载</button><button class="btn b-in">进入</button></div>`;
       div.querySelector('.b-open').onclick = async (e) => { e.stopPropagation(); closeFileModal(); await loadProjectPath(item.path); };
       div.querySelector('.b-in').onclick = (e) => { e.stopPropagation(); browseDir(item.path); };
       div.onclick = () => browseDir(item.path);
@@ -1265,12 +1276,80 @@ async function loadActiveEdaProject() {
   applyLoadedBoard(data);
   await captureRealEdaImage(true);
 }
+function isPdfBoard() {
+  return Boolean(appState.loaded && appState.loaded.pcb_geometry && appState.loaded.pcb_geometry.source_kind === 'pdf_schematic');
+}
+
+function renderPdfPagesHud() {
+  const pagesBox = document.getElementById('hud-pdf-pages');
+  const pcbTools = document.getElementById('hud-pcb-tools');
+  const edaSync = document.getElementById('hud-eda-sync');
+  const pdfBadge = document.getElementById('hud-pdf-badge');
+  if (!isPdfBoard()) {
+    if (pcbTools) pcbTools.style.display = 'inline-flex';
+    if (edaSync) edaSync.style.display = 'inline-flex';
+    if (pagesBox) pagesBox.style.display = 'none';
+    if (pdfBadge) pdfBadge.style.display = 'none';
+    return;
+  }
+  if (pcbTools) pcbTools.style.display = 'none';
+  if (edaSync) edaSync.style.display = 'none';
+  if (pdfBadge) pdfBadge.style.display = 'inline-flex';
+  if (pagesBox) {
+    const pages = appState.loaded.pcb_geometry.pdf_pages || [];
+    pagesBox.style.display = 'inline-flex';
+    pagesBox.innerHTML = pages.map((p, idx) =>
+      `<button class="btn ${idx === appState.pdfPage ? 'primary' : ''}" style="padding:4px 8px;font-size:11px;" onclick="switchPdfPage(${idx})">${p.title}</button>`
+    ).join('');
+  }
+}
+
+function switchPdfPage(pageIdx) {
+  appState.pdfPage = pageIdx;
+  appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
+  renderPdfPagesHud();
+  renderPcbSvg(getCurrentDisplayStep(), true);
+}
+
+function focusPdfModule(modIdx) {
+  if (!isPdfBoard()) return;
+  const mods = appState.loaded.pcb_geometry.pdf_modules || [];
+  const mod = mods[modIdx];
+  if (!mod) return;
+  const firstChip = (mod.chips && mod.chips[0]) ? mod.chips[0].split(' ')[0].toUpperCase() : '';
+  appState.pdfPage = Number(mod.page || 0);
+  appState.pdfFocusKey = firstChip;
+  appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
+  renderPdfPagesHud();
+  renderPcbSvg(getCurrentDisplayStep(), true);
+  setEdaSyncLabel(`📄 已定位 ${mod.title} (第${appState.pdfPage + 1}页)`);
+}
+
+function renderPdfModulesBar() {
+  const box = document.getElementById('pdf-modules-box');
+  if (!box) return;
+  if (!isPdfBoard()) {
+    box.style.display = 'none';
+    return;
+  }
+  const mods = appState.loaded.pcb_geometry.pdf_modules || [];
+  if (!mods.length) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'block';
+  box.innerHTML = `<div style="font-size:11px;font-weight:700;color:#7dd3fc;margin-bottom:5px;">🧩 板载外设 (${mods.length} 项 · 点选跳转原理图)</div>` +
+    `<div style="display:flex;gap:4px;flex-wrap:wrap;">` +
+    mods.map((m, i) => `<button class="q-chip" style="padding:2px 7px;font-size:10px;" onclick="focusPdfModule(${i})" title="${(m.chips || []).join(', ')}">${m.title.split(' ')[0]}</button>`).join('') +
+    `</div>`;
+}
+
 async function loadProjectPath(path) {
   stopBlink();
   const data = await apiPost('/api/project/load', { path });
   if (!data.ok) { alert('加载失败：' + data.error); return; }
   applyLoadedBoard(data);
-  if (appState.edaConnected) await captureRealEdaImage(true);
+  if (appState.edaConnected && !isPdfBoard()) await captureRealEdaImage(true);
 }
 
 function applyLoadedBoard(data) {
@@ -1278,10 +1357,13 @@ function applyLoadedBoard(data) {
   appState.selectedStepIdx = 0;
   appState.activeStepOverride = null;
   appState.lastProbeKey = '';
+  appState.pdfPage = 0;
+  appState.pdfFocusKey = '';
   appState.stepStatuses = {};
   appState.highlightFaults = [];
   appState.realPcbImage = null;
   appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
+  if (isPdfBoard() && appState.board3d) toggleBoard3dMode();
   document.getElementById('diag-card').style.display = 'none';
   document.getElementById('ai-blocks-box').style.display = 'none';
   document.getElementById('hil-verdict-box').innerHTML = '';
@@ -1290,8 +1372,11 @@ function applyLoadedBoard(data) {
   document.getElementById('proj-title').textContent = d.summary.project_name;
   document.getElementById('proj-title').title = d.summary.project_name;
   const tmap = { stm32_board: 'STM32', esp32_board: 'ESP32', ldo_power_board: '电源板', mixed_board: '硬件板' };
-  document.getElementById('proj-type').textContent = `${tmap[d.summary.board_type] || '板卡'} · ${d.summary.component_count}件`;
+  const srcSuffix = isPdfBoard() ? 'PDF资料' : `${d.summary.component_count}件`;
+  document.getElementById('proj-type').textContent = `${tmap[d.summary.board_type] || '板卡'} · ${srcSuffix}`;
 
+  renderPdfPagesHud();
+  renderPdfModulesBar();
   renderStepsList();
   updateMcuPanelState();
   selectStep(0, false);
@@ -1380,12 +1465,34 @@ function selectStep(idx, triggerEda = true) {
   if (!appState.loaded || !appState.loaded.plan.steps.length) return;
   appState.selectedStepIdx = idx;
   appState.activeStepOverride = null;
+  appState.pdfFocusKey = '';
   appState.highlightFaults = [];
   document.getElementById('lbl-hl-wrap').style.display = 'none';
   const step = appState.loaded.plan.steps[idx];
   renderStepsList();
   const inCompanion = document.body.classList.contains('companion-mode');
-  if (!inCompanion) {
+  if (isPdfBoard()) {
+    // Auto-flip PDF schematic to the exact page containing this step's target component/net!
+    const hlMap = appState.loaded.pcb_geometry.pdf_highlights || {};
+    const keys = [
+      step.red_probe && step.red_probe.designator,
+      step.mcu_action && step.mcu_action.led_designator,
+      ...(step.target_designators || []),
+      step.net_name,
+    ].filter(Boolean);
+    for (const k of keys) {
+      const hit = hlMap[String(k).toUpperCase()] || hlMap[String(k)];
+      if (hit) {
+        appState.pdfPage = Number(hit.page || 0);
+        appState.pdfFocusKey = String(k).toUpperCase();
+        break;
+      }
+    }
+    appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
+    renderPdfPagesHud();
+    if (!inCompanion) renderPcbSvg(step, true);
+    setEdaSyncLabel(`📄 PDF 第${appState.pdfPage + 1}页已框选 ${appState.pdfFocusKey || ''}`);
+  } else if (!inCompanion) {
     if (appState.autoCloseup && triggerEda) animateTwoStageCloseup(step);
     else renderPcbSvg(step, false);
   }
@@ -1405,7 +1512,7 @@ function selectStep(idx, triggerEda = true) {
   document.getElementById('detail-instruction').textContent = step.instruction;
   document.getElementById('detail-safety').textContent = step.safety_tip ? ('🛡 ' + step.safety_tip) : '';
 
-  if (triggerEda && document.getElementById('chk-auto-eda').checked) {
+  if (triggerEda && !isPdfBoard() && document.getElementById('chk-auto-eda').checked) {
     highlightInEda(false);
   }
 }
@@ -1698,11 +1805,85 @@ async function captureRealEdaImage(silent = false) {
   }
 }
 
+function renderPdfSchematicSvg(step) {
+  const svg = document.getElementById('pcb-svg');
+  const wrap = document.getElementById('pcb-wrap');
+  const d = appState.loaded;
+  const geom = d.pcb_geometry || {};
+  const pages = geom.pdf_pages || [];
+  const page = pages[appState.pdfPage] || pages[0];
+  if (!page) return;
+
+  // Hide multimeter probe handles on logical PDF schematic diagrams
+  document.getElementById('probe-red')?.classList.remove('visible');
+  document.getElementById('probe-black')?.classList.remove('visible');
+
+  const rect = wrap ? wrap.getBoundingClientRect() : null;
+  const W = Math.max(Math.round((rect && rect.width) || 900), 320);
+  const H = Math.max(Math.round((rect && rect.height) || 600), 240);
+  const pw = Math.max(page.width || 1000, 1);
+  const ph = Math.max(page.height || 700, 1);
+  const scale = Math.min((W - 16) / pw, (H - 16) / ph);
+  const imgW = pw * scale, imgH = ph * scale;
+  const offX = (W - imgW) / 2, offY = (H - imgH) / 2;
+  const px = x => offX + x * scale;
+  const py = y => offY + y * scale;
+  const invZ = 1 / Math.max(appState.zoom, 0.5);
+
+  let inner = `<rect x="0" y="0" width="${W}" height="${H}" fill="#0a101c"/>`;
+  inner += `<image href="${page.data_url}" x="${offX.toFixed(1)}" y="${offY.toFixed(1)}" width="${imgW.toFixed(1)}" height="${imgH.toFixed(1)}" preserveAspectRatio="none"/>`;
+
+  // Draw glowing red highlight box on active component/net on this PDF page!
+  const hlMap = geom.pdf_highlights || {};
+  const candKeys = [
+    appState.pdfFocusKey,
+    step && step.red_probe && step.red_probe.designator,
+    step && step.mcu_action && step.mcu_action.led_designator,
+    ...((step && step.target_designators) || []),
+    step && step.net_name,
+  ].filter(Boolean);
+
+  const drawn = new Set();
+  candKeys.forEach((rawKey) => {
+    const k = String(rawKey).toUpperCase();
+    const box = hlMap[k] || hlMap[rawKey];
+    if (!box || Number(box.page) !== appState.pdfPage || drawn.has(k)) return;
+    drawn.add(k);
+    const isPrimary = drawn.size === 1;
+    const x0 = px(box.x0), y0 = py(box.y0);
+    const bw = Math.max(24 * invZ, (box.x1 - box.x0) * scale);
+    const bh = Math.max(20 * invZ, (box.y1 - box.y0) * scale);
+    const cx = px(box.cx), cy = py(box.cy);
+    const stroke = isPrimary ? '#ef4444' : '#38bdf8';
+    const fill = isPrimary ? 'rgba(239,68,68,0.16)' : 'rgba(56,189,248,0.12)';
+    inner += `<rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(6*invZ).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(3*invZ).toFixed(2)}"/>`;
+    if (isPrimary) {
+      inner += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(18*invZ).toFixed(1)}" fill="none" stroke="#ef4444" stroke-width="${(2.4*invZ).toFixed(1)}" class="pulse-red"/>`;
+      const fs = Math.max(10, 12 * invZ);
+      const tagW = Math.max(66 * invZ, (k.length * 8 + 26) * invZ);
+      const tagH = 20 * invZ;
+      const ty = Math.max(4, y0 - tagH - 4 * invZ);
+      inner += `<rect x="${x0.toFixed(1)}" y="${ty.toFixed(1)}" width="${tagW.toFixed(1)}" height="${tagH.toFixed(1)}" rx="${(4*invZ).toFixed(1)}" fill="#dc2626"/>`;
+      inner += `<text x="${(x0 + 6 * invZ).toFixed(1)}" y="${(ty + tagH * 0.72).toFixed(1)}" fill="#fff" font-size="${fs.toFixed(1)}" font-weight="800" font-family="Consolas,sans-serif">📍 ${k}</text>`;
+    }
+  });
+
+  const vw = W / appState.zoom, vh = H / appState.zoom;
+  const vx = (W - vw) / 2 - appState.panX;
+  const vy = (H - vh) / 2 - appState.panY;
+  svg.setAttribute('viewBox', `${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
+  svg.innerHTML = inner;
+}
+
 function renderPcbSvg(step, instantProbes = false) {
   const svg = document.getElementById('pcb-svg');
   const wrap = document.getElementById('pcb-wrap');
   const d = appState.loaded;
   if (!d) return;
+  if (isPdfBoard()) {
+    renderPdfSchematicSvg(step);
+    return;
+  }
   const rect = wrap ? wrap.getBoundingClientRect() : null;
   const W = Math.max(Math.round((rect && rect.width) || 900), 320);
   const H = Math.max(Math.round((rect && rect.height) || 600), 240);
@@ -1920,6 +2101,10 @@ async function highlightInEda(showPopup = true) {
   if (!appState.loaded) return;
   const step = appState.loaded.plan.steps[appState.selectedStepIdx];
   const des = appState.highlightFaults.length ? appState.highlightFaults : (step.target_designators || []);
+  if (isPdfBoard()) {
+    renderPcbSvg(step, true);
+    return;
+  }
   const vm = appState.eda3dMode ? '3d' : '2d';
   setEdaSyncLabel(vm === '3d' ? '⏳ 3D视角飞抵中...' : '⏳ 2D锁焊盘中...');
   const res = await apiPost('/api/eda/highlight', {
@@ -2280,6 +2465,19 @@ async function locateTargetFromChat(target) {
     target.red_probe || { designator: target.designator, pad: target.pad, net: target.net },
     target.black_probe
   );
+  if (isPdfBoard()) {
+    const hlMap = appState.loaded.pcb_geometry.pdf_highlights || {};
+    const hit = hlMap[String(target.designator || '').toUpperCase()] || hlMap[String(target.net || '').toUpperCase()];
+    if (hit) {
+      appState.pdfPage = Number(hit.page || 0);
+      appState.pdfFocusKey = String(target.designator || '').toUpperCase();
+      appState.zoom = 1.0; appState.panX = 0; appState.panY = 0;
+      renderPdfPagesHud();
+      renderPcbSvg(appState.activeStepOverride, true);
+      setEdaSyncLabel(`📄 PDF 第${appState.pdfPage + 1}页已高亮 ${target.designator}`);
+    }
+    return;
+  }
   const vm = appState.eda3dMode ? '3d' : '2d';
   setEdaSyncLabel(vm === '3d' ? `⏳ 3D飞抵 ${target.designator}.${target.pad}...` : `⏳ 定位 ${target.designator}.${target.pad}...`);
   const res = await apiPost('/api/eda/highlight', { designators: [target.designator], red_probe: target.red_probe, black_probe: target.black_probe, view_mode: vm });

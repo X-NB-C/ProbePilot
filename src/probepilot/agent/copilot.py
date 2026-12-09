@@ -64,7 +64,14 @@ def build_compact_board_context(
             ]
         if topo.mcus:
             ctx["mcus"] = [
-                {"des": m.designator, "part": m.part, "family": m.family, "leds": m.controlled_leds}
+                {
+                    "des": m.designator,
+                    "part": m.part,
+                    "family": m.family,
+                    "interface": m.interface,
+                    "debug_pins": m.debug_pins,
+                    "leds": m.controlled_leds,
+                }
                 for m in topo.mcus
             ]
         if topo.leds:
@@ -72,6 +79,18 @@ def build_compact_board_context(
                 {"led": l.led_designator, "r": l.resistor_designator, "mcu": l.mcu_designator, "pin": l.mcu_pin_name, "active": l.active_level}
                 for l in topo.leds
             ]
+    if ir.pcb_geometry.get("source_kind") == "pdf_schematic":
+        ctx["source_kind"] = "pdf_schematic"
+        ctx["pdf_name"] = ir.pcb_geometry.get("pdf_name")
+        mods = ir.pcb_geometry.get("pdf_modules") or []
+        if mods:
+            ctx["onboard_peripherals"] = [
+                {"module": m.get("title"), "page": int(m.get("page", 0)) + 1, "chips": m.get("chips", [])}
+                for m in mods
+            ]
+        fw = ir.pcb_geometry.get("firmware_hints") or {}
+        if fw.get("firmware_files"):
+            ctx["ready_firmwares"] = [f.get("archive_name") for f in fw["firmware_files"][:8]]
     if active_step:
         ctx["current_step"] = {
             "step_id": active_step.get("step_id"),

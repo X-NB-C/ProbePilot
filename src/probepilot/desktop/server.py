@@ -188,12 +188,19 @@ def _list_directory(dir_path: str | None = None) -> dict[str, Any]:
                 if item.name.startswith(".") or item.name in ("$RECYCLE.BIN", "System Volume Information"):
                     continue
                 has_eprj3 = any(item.glob("*.eprj3"))
+                has_sch_pdf = False
+                if not has_eprj3:
+                    for pdf_cand in item.glob("*.pdf"):
+                        low_p = pdf_cand.name.lower()
+                        if any(k in low_p for k in ("sch", "schematic", "原理图", "电路图")):
+                            has_sch_pdf = True
+                            break
                 entries.append(
                     {
                         "name": item.name,
                         "path": str(item),
-                        "kind": "eprj3_dir" if has_eprj3 else "dir",
-                        "has_eprj3": has_eprj3,
+                        "kind": "eprj3_dir" if has_eprj3 else ("devboard_dir" if has_sch_pdf else "dir"),
+                        "has_eprj3": has_eprj3 or has_sch_pdf,
                     }
                 )
             elif item.suffix.lower() in (".eprj3", ".epro", ".epro2"):
@@ -203,6 +210,15 @@ def _list_directory(dir_path: str | None = None) -> dict[str, Any]:
                         "path": str(item),
                         "kind": "eprj3_file",
                         "has_eprj3": True,
+                    }
+                )
+            elif item.suffix.lower() == ".pdf":
+                entries.append(
+                    {
+                        "name": item.name,
+                        "path": str(item),
+                        "kind": "pdf_file",
+                        "has_eprj3": any(k in item.name.lower() for k in ("sch", "schematic", "原理图", "电路图")),
                     }
                 )
         except OSError:

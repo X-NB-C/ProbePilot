@@ -352,6 +352,41 @@ class TestProbePilotCore(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_universal_pdf_schematic_parser(self) -> None:
+        try:
+            import fitz  # type: ignore
+        except ImportError:
+            self.skipTest("PyMuPDF (fitz) not installed")
+
+        with tempfile.TemporaryDirectory() as td:
+            board_dir = Path(td) / "STM32H743_DevBoard"
+            board_dir.mkdir()
+            pdf_path = board_dir / "SCH_STM32H743_Demo.pdf"
+            doc = fitz.open()
+            p1 = doc.new_page(width=842, height=595)
+            p1.insert_text((80, 100), "U1 STM32H743VIT6 PA13_TMS PA14_TCK NRST")
+            p1.insert_text((420, 140), "U25 AMS1117-3.3 +5V VCC GND")
+            p1.insert_text((200, 260), "VCAP_1 C16 2.2uF GND")
+            p1.insert_text((520, 320), "PE9_LED1 LED1 R10 VCC")
+            p1.insert_text((520, 380), "LED3 R5 VCC GND")
+            p2 = doc.new_page(width=842, height=595)
+            p2.insert_text((100, 120), "U2 LAN8720AI RJ45 U5 TJA1042T U10 MAX13487EESA U24 AT24C02")
+            doc.save(str(pdf_path))
+            doc.close()
+
+            ir = parse_eprj3(board_dir)
+            self.assertEqual(ir.pcb_geometry.get("source_kind"), "pdf_schematic")
+            self.assertEqual(len(ir.pcb_geometry.get("pdf_pages", [])), 2)
+            self.assertEqual(ir.topology.board_type, "stm32_board")
+            self.assertTrue(any(m.part == "STM32H743VIT6" for m in ir.topology.mcus))
+            self.assertTrue(any(r.designator == "U25" and r.expected_vout == 3.3 for r in ir.topology.regulators))
+            self.assertTrue(any(l.led_designator == "LED1" and l.mcu_pin_name == "PE9" for l in ir.topology.leds))
+            self.assertGreaterEqual(len(ir.pcb_geometry.get("pdf_modules", [])), 4)
+            self.assertIn("U25", ir.pcb_geometry.get("pdf_highlights", {}))
+
+            plan = generate_debug_plan(ir)
+            self.assertTrue(any(s.phase == "mcu_control" and s.mcu_action.get("pin_name") == "PE9" for s in plan.steps))
+
 
 if __name__ == "__main__":
     unittest.main()

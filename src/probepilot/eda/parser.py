@@ -118,13 +118,22 @@ def resolve_eprj3_path(path: str | Path) -> tuple[Path, Path]:
 
 
 def parse_eprj3(path: str | Path) -> BoardIR:
-    """Parse an `.eprj3` folder OR `.epro`/`.epro2` archive into a complete `BoardIR` with debug topology."""
+    """Parse an `.eprj3` folder, `.epro`/`.epro2` archive, `.pdf` schematic, or vendor dev-board folder into `BoardIR`."""
     raw = str(path).strip()
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
         raw = raw[1:-1].strip()
     p = Path(raw).resolve()
     if p.is_file() and p.suffix.lower() in (".epro", ".epro2"):
         return parse_epro(p)
+    if p.is_file() and p.suffix.lower() == ".pdf":
+        from probepilot.eda.pdf_parser import parse_pdf_board
+
+        return parse_pdf_board(p)
+    if p.is_dir() and not list(p.glob("*.eprj3")):
+        from probepilot.eda.pdf_parser import discover_schematic_pdf, parse_pdf_board
+
+        if discover_schematic_pdf(p) is not None:
+            return parse_pdf_board(p)
 
     project_root, eprj3_file = resolve_eprj3_path(p)
     meta = json.loads(eprj3_file.read_text(encoding="utf-8"))
