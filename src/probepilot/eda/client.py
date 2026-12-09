@@ -192,15 +192,52 @@ class EasyEdaCliClient:
                     return sid, True
         return None, False
 
-    def dump_live_session_board(self, session_id: str) -> dict[str, Any]:
-        """Extract all PCB components, attributes, and exact pad coordinates/nets directly from a live EasyEDA Pro session."""
-        js_code = """
-const proj = (await eda.dmt_Project.getCurrentProjectInfo?.()) || {};
+    @staticmethod
+    def _js_resolve_board_snippet(target_pcb_uuid: str | None = None, target_board_name: str | None = None) -> str:
+        """Build JS helper that resolves the exact target board in multi-board EasyEDA Pro projects."""
+        u_json = json.dumps(str(target_pcb_uuid or ""), ensure_ascii=False)
+        n_json = json.dumps(str(target_board_name or ""), ensure_ascii=False)
+        return f"""
+const __targetPcbUuid = {u_json};
+const __targetBoardName = {n_json};
+const __normName = (s) => String(s || '')
+  .replace(/^ProDoc_/i, '')
+  .replace(/_\\d{{4}}-\\d{{2}}-\\d{{2}}$/, '')
+  .replace(/[（）()\\s_\\-]+/g, '')
+  .toLowerCase();
 const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
-if (!boards.length || !boards[0]?.pcb?.uuid) {
+const curBoard = (await eda.dmt_Board?.getCurrentBoardInfo?.()) || null;
+let targetBoard = null;
+if (__targetPcbUuid) {{
+  targetBoard = boards.find(b => b?.pcb?.uuid === __targetPcbUuid) || null;
+}}
+if (!targetBoard && __targetBoardName) {{
+  const want = __normName(__targetBoardName);
+  if (want) {{
+    targetBoard =
+      boards.find(b => __normName(b?.name) === want || __normName(b?.pcb?.name) === want) ||
+      boards.find(b => __normName(b?.name).includes(want) || want.includes(__normName(b?.name))) ||
+      null;
+  }}
+}}
+if (!targetBoard && curBoard?.pcb?.uuid) {{
+  targetBoard = boards.find(b => b?.pcb?.uuid === curBoard.pcb.uuid) || curBoard;
+}}
+if (!targetBoard) {{
+  targetBoard = boards[0] || null;
+}}
+"""
+
+    def dump_live_session_board(self, session_id: str) -> dict[str, Any]:
+        """Extract all PCB components, attributes, and exact pad coordinates/nets from the currently active board in EasyEDA Pro."""
+        js_code = (
+            "const proj = (await eda.dmt_Project.getCurrentProjectInfo?.()) || {};\n"
+            + self._js_resolve_board_snippet(None, None)
+            + """
+if (!targetBoard || !targetBoard?.pcb?.uuid) {
   return { ok: false, reason: '当前打开的工程中未找到 PCB 文档' };
 }
-await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+await eda.dmt_EditorControl.openDocument(targetBoard.pcb.uuid);
 const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
 const out = [];
 for (const c of comps) {
@@ -236,10 +273,12 @@ for (const c of comps) {
 }
 return {
   ok: true,
-  project_name: boards[0]?.name || proj.friendlyName || proj.name || 'EasyEDA Live Board',
+  project_name: targetBoard?.name || proj.friendlyName || proj.name || 'EasyEDA Live Board',
+  pcb_uuid: targetBoard?.pcb?.uuid || '',
   components: out,
 };
 """
+        )
         res = self.invoke(session_id, js_code, timeout_ms=30000)
         if not res.ok or not isinstance(res.value, dict) or not res.value.get("ok"):
             return {"ok": False, "reason": str(res.error or (res.value if isinstance(res.value, dict) else "读取实时工程失败"))}
@@ -256,6 +295,8 @@ return {
         auto_open: bool = False,
         view_mode: str = "2d",
         layer_id: int = 1,
+        target_pcb_uuid: str | None = None,
+        target_board_name: str | None = None,
     ) -> dict[str, Any]:
         """Select, zoom, and highlight on 2D PCB (red/cyan pad rings) OR fly WebGPU 3D camera straight onto the target pad."""
         reused = bool(session_id)
@@ -324,9 +365,9 @@ let tab3d = find3dTab(tree);
 let tab3dId = tab3d ? tab3d.tabId : null;
 
 if (tx === null || ty === null || !tab3dId) {{
-  const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
-  if (!boards.length || !boards[0]?.pcb?.uuid) return {{ ok: false, reason: '未找到 PCB 文档' }};
-  const pcbTabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+  {self._js_resolve_board_snippet(target_pcb_uuid, target_board_name)}
+  if (!targetBoard || !targetBoard?.pcb?.uuid) return {{ ok: false, reason: '未找到 PCB 文档' }};
+  const pcbTabId = await eda.dmt_EditorControl.openDocument(targetBoard.pcb.uuid);
   if (tx === null || ty === null) {{
     const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
     const c = comps.find(x => targetDes.includes(String(x.getState_Designator?.() || '')));
@@ -403,11 +444,11 @@ return {{
 const targetDes = {des_json};
 const redProbe = {red_json};
 const blackProbe = {blk_json};
-const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
-if (!boards.length || !boards[0]?.pcb?.uuid) {{
+{self._js_resolve_board_snippet(target_pcb_uuid, target_board_name)}
+if (!targetBoard || !targetBoard?.pcb?.uuid) {{
   return {{ matchedCount: 0, reason: '工程中未找到 PCB 文档' }};
 }}
-const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+const tabId = await eda.dmt_EditorControl.openDocument(targetBoard.pcb.uuid);
 await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
 if (eda.pcb_Net?.unhighlightAllNets) {{
   try {{ await eda.pcb_Net.unhighlightAllNets(); }} catch (_) {{}}
@@ -610,7 +651,13 @@ return {{
                 except Exception:
                     pass
 
-    def capture_pcb_canvas_image(self, project_path: str | Path, session_id: str | None = None) -> dict[str, Any]:
+    def capture_pcb_canvas_image(
+        self,
+        project_path: str | Path,
+        session_id: str | None = None,
+        target_pcb_uuid: str | None = None,
+        target_board_name: str | None = None,
+    ) -> dict[str, Any]:
         """Capture the real 2D rendered PCB PNG image and exact mil-coordinate bounds from EasyEDA Pro."""
         if not session_id:
             norm_path = Path(project_path).resolve()
@@ -621,16 +668,17 @@ return {{
                 "reason": "未在嘉立创EDA客户端中检测到该工程的打开窗口（可先在嘉立创EDA中打开此工程，再点「同步当前EDA工程」）。",
             }
 
-        js_code = """
-const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
-if (!boards.length || !boards[0]?.pcb?.uuid) {
+        js_code = (
+            self._js_resolve_board_snippet(target_pcb_uuid, target_board_name)
+            + """
+if (!targetBoard || !targetBoard?.pcb?.uuid) {
   return { ok: false, reason: '工程中未找到 PCB 文档' };
 }
-const tabId = await eda.dmt_EditorControl.openDocument(boards[0].pcb.uuid);
+const tabId = await eda.dmt_EditorControl.openDocument(targetBoard.pcb.uuid);
 await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
-if (eda.pcb_Net?.unhighlightAllNets) {{
-  try {{ await eda.pcb_Net.unhighlightAllNets(); }} catch (_) {{}}
-}}
+if (eda.pcb_Net?.unhighlightAllNets) {
+  try { await eda.pcb_Net.unhighlightAllNets(); } catch (_) {}
+}
 await eda.pcb_SelectControl.clearSelected();
 const bounds = await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
 await new Promise(r => setTimeout(r, 500));
@@ -643,8 +691,9 @@ for (let i = 0; i < buf.length; i += chunk) {
   binary += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
 }
 const b64 = btoa(binary);
-return { ok: true, mime: blob.type || 'image/png', size: buf.length, bounds, data_url: 'data:' + (blob.type || 'image/png') + ';base64,' + b64 };
+return { ok: true, mime: blob.type || 'image/png', size: buf.length, bounds, board_name: targetBoard?.name || '', data_url: 'data:' + (blob.type || 'image/png') + ';base64,' + b64 };
 """
+        )
         res = self.invoke(session_id, js_code, timeout_ms=25000)
         if not res.ok or not isinstance(res.value, dict) or not res.value.get("ok"):
             return {"ok": False, "reason": str(res.error or (res.value if isinstance(res.value, dict) else "截图失败"))}

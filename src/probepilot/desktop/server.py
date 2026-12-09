@@ -721,6 +721,8 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                             session_id=sid,
                             view_mode=view_mode,
                             layer_id=layer_id,
+                            target_pcb_uuid=(ir.pcb_geometry.get("pcb_uuid") if ir and ir.pcb_geometry else None),
+                            target_board_name=(ir.project_name if ir else None),
                         )
                         self._send_json({"ok": True, "result": res})
                     except Exception as exc:
@@ -750,7 +752,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         if not sid and not proj_file:
                             self._send_json({"ok": False, "error": "请先加载或同步一个工程"}, status=400)
                             return
-                        cap = client.capture_pcb_canvas_image(proj_file, session_id=sid)
+                        cap = client.capture_pcb_canvas_image(
+                            proj_file,
+                            session_id=sid,
+                            target_pcb_uuid=(ir.pcb_geometry.get("pcb_uuid") if ir and ir.pcb_geometry else None),
+                            target_board_name=(ir.project_name if ir else None),
+                        )
                         self._send_json({"ok": bool(cap.get("ok")), **cap})
                     except Exception as exc:
                         self._send_json({"ok": False, "reason": str(exc)})

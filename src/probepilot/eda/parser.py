@@ -493,6 +493,7 @@ def _parse_epru_text(raw_text: str, ir: BoardIR, source_label: str = "board.epru
     pcb_comps: dict[str, dict[str, Any]] = {}
     pcb_attrs: dict[str, dict[str, Any]] = {}
     pad_nets: dict[str, dict[str, str]] = {}
+    pcb_uuid: str | None = None
     outlines: list[list[list[float]]] = []
     tracks: list[list[float]] = []
     vias: list[list[float]] = []
@@ -516,6 +517,8 @@ def _parse_epru_text(raw_text: str, ir: BoardIR, source_label: str = "board.epru
         if rec_type == "DOCHEAD":
             doc_type = str(b.get("docType") or "")
             doc_uuid = str(b.get("uuid") or "")
+            if doc_type == "PCB" and doc_uuid:
+                pcb_uuid = doc_uuid
             continue
 
         if doc_type == "DEVICE" and rec_type == "META" and doc_uuid:
@@ -690,8 +693,10 @@ def _parse_epru_text(raw_text: str, ir: BoardIR, source_label: str = "board.epru
             if pin_ref not in net_list:
                 net_list.append(pin_ref)
 
-    if outlines or tracks or vias or comp_sizes:
+    if outlines or tracks or vias or comp_sizes or pcb_uuid:
         ir.pcb_geometry = {"outlines": outlines, "tracks": tracks, "vias": vias, "comp_sizes": comp_sizes}
+        if pcb_uuid:
+            ir.pcb_geometry["pcb_uuid"] = pcb_uuid
 
 
 def build_board_ir_from_live_dump(dump: dict[str, Any], session_id: str, project_path: str = "") -> BoardIR:
@@ -762,8 +767,10 @@ def build_board_ir_from_live_dump(dump: dict[str, Any], session_id: str, project
         )
         ir.components[des] = comp
 
-    if comp_sizes:
+    if comp_sizes or dump.get("pcb_uuid"):
         ir.pcb_geometry = {"outlines": [], "tracks": [], "vias": [], "comp_sizes": comp_sizes}
+        if dump.get("pcb_uuid"):
+            ir.pcb_geometry["pcb_uuid"] = str(dump["pcb_uuid"])
 
     ir.power_rails = _detect_power_rails(ir.nets)
     ir.topology = _extract_debug_topology(ir)
