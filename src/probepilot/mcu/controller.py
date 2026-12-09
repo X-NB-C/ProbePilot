@@ -107,6 +107,34 @@ def _stm32_gpio_regs(mcu_part: str, port_letter: str) -> dict[str, int | str]:
     }
 
 
+def _parse_lks32_pin(pin_name: str) -> tuple[int, int] | None:
+    """Parse LKS32MC08x pin notation like `P0.11`, `P1.0`, `P2.12`, `P3.5`."""
+    m = re.search(r"\bP([0-3])\.(\d{1,2})\b", (pin_name or "").upper())
+    if not m:
+        return None
+    port_num, bit = int(m.group(1)), int(m.group(2))
+    if 0 <= bit <= 15:
+        return port_num, bit
+    return None
+
+
+def _lks32_gpio_regs(port_num: int) -> dict[str, int | str]:
+    """LKS32MC08x verified GPIO0..GPIO3 register block (`0x40012000 + port * 0x40`)."""
+    base = 0x40012000 + (port_num & 0x3) * 0x40
+    return {
+        "series": "lks32",
+        "base": base,
+        "pie": base + 0x00,
+        "poe": base + 0x04,
+        "pdi": base + 0x08,
+        "pdo": base + 0x0C,
+        "idr": base + 0x0C,  # PDO holds live driven output state even when PIE=0
+        "odr": base + 0x0C,
+        "pode": base + 0x18,
+        "bsrr": base + 0x0C,  # Managed via atomic RMW on PDO when core halted
+    }
+
+
 def list_pyocd_probes() -> list[dict[str, str]]:
     """Return connected CMSIS-DAP / WCH-Link / ST-Link probes via pyOCD (non-blocking)."""
     try:
@@ -199,7 +227,7 @@ def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
         session = ConnectHelper.session_with_chosen_probe(
             blocking=False,
             target_override="cortex_m",
-            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+            options={"frequency": 400_000, "connect_mode": "attach", "resume_on_disconnect": True},
         )
         if session is None:
             return {"ok": False, "error": "未检测到已连接的 CMSIS-DAP / WCH-Link / ST-Link 烧录器。"}
@@ -225,19 +253,32 @@ def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
                 0x431: "STM32F411",
             }.get(dev_id, mcu_part or f"DevID 0x{dev_id:03X}")
 
-            # Read Flash Vector Table at 0x08000000 to detect whether valid user firmware is already flashed!
+            # Read Flash Vector Table (0x08000000 for STM32/GD32, or 0x00000000 for LKS32/Cortex-M0/NXP/Nordic)
             flash_sp = 0xFFFFFFFF
             flash_reset = 0xFFFFFFFF
             core_state = "unknown"
             try:
-                flash_sp = target.read32(0x08000000)
-                flash_reset = target.read32(0x08000004)
                 core_state = str(target.get_state()).split(".")[-1].lower()
             except Exception:
                 pass
+            for vbase in (0x08000000, 0x00000000):
+                try:
+                    sp = target.read32(vbase)
+                    rv = target.read32(vbase + 4)
+                    if sp not in (0xFFFFFFFF, 0x00000000) and (
+                        (0x08000000 <= (rv & 0xFFFFFFFE) < 0x08400000)
+                        or (0x00000010 <= (rv & 0xFFFFFFFE) < 0x00400000)
+                    ):
+                        flash_sp, flash_reset = sp, rv
+                        break
+                except Exception:
+                    continue
             has_firmware = (
                 flash_sp not in (0xFFFFFFFF, 0x00000000)
-                and 0x08000000 <= (flash_reset & 0xFFFFFFFE) < 0x08400000
+                and (
+                    (0x08000000 <= (flash_reset & 0xFFFFFFFE) < 0x08400000)
+                    or (0x00000010 <= (flash_reset & 0xFFFFFFFE) < 0x00400000)
+                )
             )
             fw_summary = (
                 f"检测到片内已有程序（{core_state.upper()} · SP=0x{flash_sp:08X} · Reset=0x{flash_reset:08X}）"
@@ -275,24 +316,29 @@ def monitor_live_gpio_pin(
     except ImportError:
         return {"ok": False, "error": "未安装 pyocd。"}
 
-    parsed = _parse_stm32_pin(pin_name)
-    if not parsed:
-        return {"ok": False, "error": f"无法识别 STM32 引脚名: {pin_name}"}
-    port_letter, bit = parsed
+    parsed_stm = _parse_stm32_pin(pin_name)
+    parsed_lks = _parse_lks32_pin(pin_name)
+    if not parsed_stm and not parsed_lks:
+        return {"ok": False, "error": f"无法识别引脚名: {pin_name}"}
     _LIVE_BLINKER.stop()
     try:
         session = ConnectHelper.session_with_chosen_probe(
             blocking=False,
             target_override="cortex_m",
-            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+            options={"frequency": 400_000 if parsed_lks else 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
         )
         if session is None:
             return {"ok": False, "error": "未检测到在线 SWD 烧录器。"}
         with session:
             target = session.target
             cpuid = target.read32(0xE000ED00)
-            eff_part = mcu_part or ("STM32H743" if ((cpuid >> 4) & 0xFFF) == 0xC27 else "")
-            regs = _stm32_gpio_regs(eff_part, port_letter)
+            if parsed_lks:
+                port_num, bit = parsed_lks
+                regs = _lks32_gpio_regs(port_num)
+            else:
+                port_letter, bit = parsed_stm  # type: ignore[misc]
+                eff_part = mcu_part or ("STM32H743" if ((cpuid >> 4) & 0xFFF) == 0xC27 else "")
+                regs = _stm32_gpio_regs(eff_part, port_letter)
             idr_addr = int(regs["idr"])
             # Ensure target is running if previously halted
             try:
@@ -438,6 +484,19 @@ class _LiveSwdBlinker:
             t.join(timeout=2.5)
 
     def _configure_pin_output(self, target: Any, regs: dict[str, int | str], bit: int) -> None:
+        if regs["series"] == "lks32":
+            poe_addr = int(regs["poe"])
+            pode_addr = int(regs["pode"])
+            f_addr = int(regs["base"]) + 0x20 + (bit // 4) * 4
+            shift = (bit % 4) * 4
+            f_val = target.read32(f_addr)
+            target.write32(f_addr, f_val & ~(0xF << shift))  # GPIO alternate function = 0
+            pode = target.read32(pode_addr)
+            target.write32(pode_addr, pode & ~(1 << bit))    # Push-pull
+            poe = target.read32(poe_addr)
+            target.write32(poe_addr, poe | (1 << bit))       # Output enable
+            return
+
         rcc_enr = int(regs["rcc_enr"])
         rcc_bit = int(regs["rcc_bit"])
         enr_val = target.read32(rcc_enr)
@@ -461,6 +520,16 @@ class _LiveSwdBlinker:
             cr = (cr & ~(0xF << shift)) | (0x2 << shift)
             target.write32(cr_addr, cr)
 
+    @staticmethod
+    def _write_bsrr_or_pdo(target: Any, is_lks: bool, addr: int, mask32: int) -> None:
+        if not is_lks:
+            target.write32(addr, mask32)
+        else:
+            set_hi = mask32 & 0xFFFF
+            clr_lo = (mask32 >> 16) & 0xFFFF
+            cur = target.read32(addr)
+            target.write32(addr, (cur & ~clr_lo) | set_hi)
+
     def apply(
         self,
         mcu_part: str,
@@ -469,6 +538,7 @@ class _LiveSwdBlinker:
         mode: str,
         freq_hz: float,
         active_level: str,
+        lks_port: int | None = None,
     ) -> dict[str, Any]:
         self.stop()
         try:
@@ -476,10 +546,12 @@ class _LiveSwdBlinker:
         except ImportError:
             return {"ok": False, "reason": "pyocd_not_installed"}
 
+        is_lks = lks_port is not None
+        pin_label = f"P{lks_port}.{bit}" if is_lks else f"P{port_letter}{bit}"
         session = ConnectHelper.session_with_chosen_probe(
             blocking=False,
             target_override="cortex_m",
-            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+            options={"frequency": 400_000 if is_lks else 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
         )
         if session is None:
             return {"ok": False, "reason": "no_probe"}
@@ -489,10 +561,13 @@ class _LiveSwdBlinker:
             target = session.target
             cpuid = target.read32(0xE000ED00)
             core_name = _decode_cortex_cpuid(cpuid)
-            eff_part = mcu_part
-            if not eff_part and ((cpuid >> 4) & 0xFFF) == 0xC27:
-                eff_part = "STM32H743"
-            regs = _stm32_gpio_regs(eff_part, port_letter)
+            if is_lks:
+                regs = _lks32_gpio_regs(int(lks_port))
+            else:
+                eff_part = mcu_part
+                if not eff_part and ((cpuid >> 4) & 0xFFF) == 0xC27:
+                    eff_part = "STM32H743"
+                regs = _stm32_gpio_regs(eff_part, port_letter)
             bsrr_addr = int(regs["bsrr"])
             on_mask = (1 << (bit + 16)) if active_level == "low" else (1 << bit)
             off_mask = (1 << bit) if active_level == "low" else (1 << (bit + 16))
@@ -509,7 +584,7 @@ class _LiveSwdBlinker:
                 try:
                     target.halt()
                     self._configure_pin_output(target, regs, bit)
-                    target.write32(bsrr_addr, off_mask)
+                    self._write_bsrr_or_pdo(target, is_lks, bsrr_addr, off_mask)
                     target.resume()
                 finally:
                     session.close()
@@ -524,12 +599,13 @@ class _LiveSwdBlinker:
                 }
 
             if mode == "on":
-                target.write32(bsrr_addr, on_mask)
+                self._write_bsrr_or_pdo(target, is_lks, bsrr_addr, on_mask)
                 _ = target.read32(int(regs["idr"]))
                 with self._lock:
                     self._active_info = {
                         "running": False,
-                        "pin": f"P{port_letter}{bit}",
+                        "pin": pin_label,
+                        "pin_states": {pin_label: True},
                         "freq_hz": 0.0,
                         "led_on": True,
                         "toggle_count": 1,
@@ -556,7 +632,8 @@ class _LiveSwdBlinker:
             with self._lock:
                 self._active_info = {
                     "running": True,
-                    "pin": f"P{port_letter}{bit}",
+                    "pin": pin_label,
+                    "pin_states": {pin_label: True},
                     "freq_hz": freq_hz,
                     "led_on": True,
                     "toggle_count": 0,
@@ -571,8 +648,8 @@ class _LiveSwdBlinker:
                 count = 0
                 try:
                     while not stop_evt.is_set():
-                        target.write32(bsrr_addr, on_mask if led_on else off_mask)
-                        # Read back real hardware IDR bit (also flushes SWD USB write in <1ms)
+                        self._write_bsrr_or_pdo(target, is_lks, bsrr_addr, on_mask if led_on else off_mask)
+                        # Read back real hardware IDR/PDO bit (also flushes SWD USB write in <1ms)
                         try:
                             idr_val = target.read32(idr_addr)
                             bit_hi = bool((idr_val >> bit) & 1)
@@ -582,7 +659,7 @@ class _LiveSwdBlinker:
                         count += 1
                         with self._lock:
                             self._active_info["led_on"] = actual_on
-                            self._active_info["pin_states"] = {f"P{port_letter}{bit}": actual_on}
+                            self._active_info["pin_states"] = {pin_label: actual_on}
                             self._active_info["toggle_count"] = count
                             self._notify_locked()
                         led_on = not led_on
@@ -593,7 +670,7 @@ class _LiveSwdBlinker:
                         else:
                             next_edge = time.perf_counter()
                     try:
-                        target.write32(bsrr_addr, off_mask)
+                        self._write_bsrr_or_pdo(target, is_lks, bsrr_addr, off_mask)
                         _ = target.read32(idr_addr)
                         target.resume()
                     except Exception:
@@ -647,10 +724,11 @@ class _LiveSwdBlinker:
         except ImportError:
             return {"ok": False, "reason": "pyocd_not_installed"}
 
+        has_lks = any(_parse_lks32_pin(str(p.get("name") or "")) is not None for p in pins)
         session = ConnectHelper.session_with_chosen_probe(
             blocking=False,
             target_override="cortex_m",
-            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+            options={"frequency": 400_000 if has_lks else 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
         )
         if session is None:
             return {"ok": False, "reason": "未检测到在线 SWD 烧录器"}
@@ -669,35 +747,45 @@ class _LiveSwdBlinker:
             except Exception:
                 pass
 
-            # Configure all target pins once in this unified SWD session
+            # Configure all target pins once in this unified SWD session (supports BOTH STM32 & LKS32!)
             pin_meta: dict[str, dict[str, Any]] = {}
             idr_addrs: set[int] = set()
             off_bsrr_by_addr: dict[int, int] = {}
+            lks_addrs: set[int] = set()
             for p in pins:
                 pname = str(p.get("name") or "").strip().upper()
-                parsed = _parse_stm32_pin(pname)
-                if not parsed:
+                parsed_stm = _parse_stm32_pin(pname)
+                parsed_lks = _parse_lks32_pin(pname)
+                if not parsed_stm and not parsed_lks:
                     continue
-                port_letter, bit = parsed
                 active_level = str(p.get("active_level") or "low").strip().lower()
-                regs = _stm32_gpio_regs(eff_part, port_letter)
+                if parsed_lks:
+                    port_num, bit = parsed_lks
+                    regs = _lks32_gpio_regs(port_num)
+                    is_lks_pin = True
+                else:
+                    port_letter, bit = parsed_stm  # type: ignore[misc]
+                    regs = _stm32_gpio_regs(eff_part, port_letter)
+                    is_lks_pin = False
                 self._configure_pin_output(target, regs, bit)
                 bsrr_addr = int(regs["bsrr"])
                 idr_addr = int(regs["idr"])
                 idr_addrs.add(idr_addr)
+                if is_lks_pin:
+                    lks_addrs.add(bsrr_addr)
                 off_mask = (1 << bit) if active_level == "low" else (1 << (bit + 16))
                 off_bsrr_by_addr[bsrr_addr] = off_bsrr_by_addr.get(bsrr_addr, 0) | off_mask
                 pin_meta[pname] = {
-                    "port": port_letter,
                     "bit": bit,
                     "active_level": active_level,
                     "bsrr_addr": bsrr_addr,
                     "idr_addr": idr_addr,
+                    "is_lks": is_lks_pin,
                 }
 
             if not pin_meta:
                 session.close()
-                return {"ok": False, "reason": "未能识别任何有效的 STM32 引脚"}
+                return {"ok": False, "reason": "未能识别任何有效的 STM32 / LKS32 引脚"}
 
             # Precompile each frame into atomic per-port BSRR writes (0us skew between pins on same port!)
             compiled_frames: list[tuple[dict[int, int], float]] = []
@@ -743,7 +831,7 @@ class _LiveSwdBlinker:
                             if stop_evt.is_set():
                                 break
                             for bsrr_addr, bsrr_val in per_port.items():
-                                target.write32(bsrr_addr, bsrr_val)
+                                self._write_bsrr_or_pdo(target, bsrr_addr in lks_addrs, bsrr_addr, bsrr_val)
                             # Read back actual hardware IDR bits (also flushes SWD USB writes in <1ms!)
                             idr_cache: dict[int, int] = {}
                             for ia in idr_addrs:
@@ -773,7 +861,7 @@ class _LiveSwdBlinker:
                             break
                     try:
                         for bsrr_addr, off_val in off_bsrr_by_addr.items():
-                            target.write32(bsrr_addr, off_val)
+                            self._write_bsrr_or_pdo(target, bsrr_addr in lks_addrs, bsrr_addr, off_val)
                         for ia in idr_addrs:
                             _ = target.read32(ia)
                         target.resume()
@@ -863,6 +951,61 @@ def control_mcu_led(
         "led_color": led_color,
         "pin_name": pin_name,
     }
+
+    parsed_lks = _parse_lks32_pin(pin_name)
+    if fam in ("lks32",) or parsed_lks is not None:
+        port_num, bit = parsed_lks if parsed_lks else (0, 11)
+        regs = _lks32_gpio_regs(port_num)
+        pin_lbl = f"P{port_num}.{bit}"
+        wire_cmd = f"SWD::LKS32 {pin_lbl} | GPIO{port_num}_PDO@0x{int(regs['pdo']):08X} mode={mode} freq={freq_hz:g}Hz"
+        live = _LIVE_BLINKER.apply(
+            mcu_part=mcu_part or "LKS32MC083",
+            port_letter="0",
+            bit=bit,
+            mode=mode,
+            freq_hz=freq_hz,
+            active_level=active_level,
+            lks_port=port_num,
+        )
+        if live.get("ok"):
+            return McuControlResult(
+                ok=True,
+                family="lks32",
+                transport="swd_live",
+                pin_name=pin_lbl,
+                mode=mode,
+                freq_hz=freq_hz,
+                active_level=active_level,
+                message=f"✅ 已通过真机烧录器 ({live.get('probe')}) SWD 直控 {live.get('core')} {pin_lbl}（{mode} @ {freq_hz:g}Hz）！",
+                wire_command=f"SWD_LIVE({live.get('probe')}) | {live.get('core')} {pin_lbl} | PDO@0x{int(regs['pdo']):08X} {mode}@{freq_hz:g}Hz",
+                expected_animation=expected_anim,
+                hardware_info={"probe": live.get("probe"), "core": live.get("core")},
+            )
+        if not allow_replay_fallback:
+            return McuControlResult(
+                ok=False,
+                family="lks32",
+                transport="swd_live",
+                pin_name=pin_lbl,
+                mode=mode,
+                freq_hz=freq_hz,
+                active_level=active_level,
+                message=f"LKS32 SWD 控灯失败：{live.get('reason', '未检测到探头')}",
+                wire_command=wire_cmd,
+                expected_animation=expected_anim,
+            )
+        return McuControlResult(
+            ok=True,
+            family="lks32",
+            transport="replay_sync",
+            pin_name=pin_lbl,
+            mode=mode,
+            freq_hz=freq_hz,
+            active_level=active_level,
+            message=f"未检测到在线 SWD 烧录器，已进入 LKS32 {pin_lbl} 预期演示模式。",
+            wire_command=wire_cmd,
+            expected_animation=expected_anim,
+        )
 
     if fam in ("stm32", "ch32"):
         parsed = _parse_stm32_pin(pin_name)
@@ -1049,7 +1192,7 @@ def read_swd_memory(address: int, count: int = 1) -> dict[str, Any]:
         session = ConnectHelper.session_with_chosen_probe(
             blocking=False,
             target_override="cortex_m",
-            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+            options={"frequency": 400_000, "connect_mode": "attach", "resume_on_disconnect": True},
         )
         if session is None:
             return {"ok": False, "error": "未检测到在线 SWD 烧录器。"}
@@ -1080,7 +1223,7 @@ def write_swd_memory(address: int, value: int) -> dict[str, Any]:
         session = ConnectHelper.session_with_chosen_probe(
             blocking=False,
             target_override="cortex_m",
-            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+            options={"frequency": 400_000, "connect_mode": "attach", "resume_on_disconnect": True},
         )
         if session is None:
             return {"ok": False, "error": "未检测到在线 SWD 烧录器。"}
