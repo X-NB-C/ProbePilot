@@ -550,6 +550,9 @@
     <span class="hw-chip" onclick="refreshStatus()" title="嘉立创EDA CLI 连接状态（点击刷新）">
       <span id="dot-eda" class="dot"></span><span id="txt-eda">EDA</span>
     </span>
+    <span class="hw-chip" onclick="probeSwdChip()" title="CMSIS-DAPLink / WCH-Link / ST-Link SWD 烧录器（点击读取芯片ID）">
+      <span id="dot-swd" class="dot"></span><span id="txt-swd">烧录器</span>
+    </span>
     <span class="hw-chip" onclick="refreshStatus()" title="UT61E+ 万用表连接状态">
       <span id="dot-dmm" class="dot"></span><span id="txt-dmm">万用表</span>
     </span>
@@ -825,7 +828,11 @@
           </div>
         </div>
         <div class="row" style="margin-bottom:6px;">
-          <button class="btn primary" onclick="triggerMcuBlink('blink')">▶ 1Hz 闪烁</button>
+          <select id="mcu-led-select" style="flex:1;padding:4px 6px;font-size:11px;" onchange="onMcuLedChange()"></select>
+          <button class="btn icon-only" onclick="probeSwdChip()" title="通过 SWD 烧录器实时读取芯片 ID 与内核状态">🔌 读芯片ID</button>
+        </div>
+        <div class="row" style="margin-bottom:6px;">
+          <button class="btn primary" style="flex:1;justify-content:center;" onclick="triggerMcuBlink('blink')">▶ 1Hz 闪烁</button>
           <button class="btn" onclick="triggerMcuBlink('off')">⏹ 停止</button>
         </div>
         <div class="row">
@@ -1125,7 +1132,15 @@ async function refreshStatus() {
   document.getElementById('dot-scope').className = 'dot ' + (s.scope.detected ? 'ok' : '');
   document.getElementById('txt-scope').textContent = s.scope.detected ? '示波器已连' : '示波器';
 
-  // MCU serial port
+  // MCU SWD probes + serial port
+  const swdProbes = (s.mcu && s.mcu.swd_probes) || [];
+  const swdDot = document.getElementById('dot-swd');
+  const swdTxt = document.getElementById('txt-swd');
+  if (swdDot && swdTxt) {
+    swdDot.className = 'dot ' + (swdProbes.length ? 'ok' : (s.mcu && s.mcu.swd_ready ? 'warn' : ''));
+    swdTxt.textContent = swdProbes.length ? 'SWD已连' : '烧录器';
+    swdTxt.title = swdProbes.length ? swdProbes.map(p => p.description).join(', ') : '未检测到 SWD 烧录器';
+  }
   if (s.mcu && s.mcu.serial_ports && s.mcu.serial_ports.length) {
     appState.esp32Port = s.mcu.serial_ports[0].port;
   }
@@ -2278,37 +2293,90 @@ function updateMcuPanelState() {
     noMcuBar.style.display = 'block'; activeBody.style.display = 'none';
     noMcuBar.textContent = `已识别主控 ${mcus[0].designator} (${mcus[0].part})，网表中无 GPIO 驱动 LED。`;
   } else {
-    const m = mcus[0], l = mcuLeds[0];
-    badge.textContent = `${m.family.toUpperCase()} · ${l.mcu_pin_name}`; badge.className = 'tag pass';
+    const m = mcus[0];
+    const sel = document.getElementById('mcu-led-select');
+    if (sel) {
+      sel.innerHTML = mcuLeds.map((l, idx) =>
+        `<option value="${idx}">${l.led_designator} (${l.mcu_pin_name} · ${l.active_level === 'low' ? '低电平亮' : '高电平亮'})</option>`
+      ).join('');
+    }
+    const l = mcuLeds[0];
+    badge.textContent = `${m.part || m.family.toUpperCase()} · ${l.mcu_pin_name}`; badge.className = 'tag pass';
     noMcuBar.style.display = 'none'; activeBody.style.display = 'block';
     document.getElementById('led-status-title').textContent = `${m.designator} → ${l.led_designator} (${l.mcu_pin_name})`;
-    document.getElementById('led-status-sub').textContent = `${l.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击启动同步闪烁`;
-    document.getElementById('mcu-wire-cmd').textContent = `READY: ${m.family.toUpperCase()} ${l.mcu_pin_name}`;
+    document.getElementById('led-status-sub').textContent = `${l.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击启动 SWD 真机同步闪烁`;
+    document.getElementById('mcu-wire-cmd').textContent = `READY: ${m.part || m.family.toUpperCase()} ${l.mcu_pin_name}`;
+  }
+}
+
+function getSelectedMcuLed() {
+  if (!appState.loaded) return null;
+  const mcus = appState.loaded.summary.mcus || [];
+  const mcuLeds = (appState.loaded.summary.leds || []).filter(l => l.control_type === 'mcu_gpio');
+  if (!mcus.length || !mcuLeds.length) return null;
+  const sel = document.getElementById('mcu-led-select');
+  const idx = sel ? Number(sel.value || 0) : 0;
+  return { mcu: mcus[0], led: mcuLeds[idx] || mcuLeds[0] };
+}
+
+function onMcuLedChange() {
+  const cur = getSelectedMcuLed();
+  if (!cur) return;
+  document.getElementById('led-status-title').textContent = `${cur.mcu.designator} → ${cur.led.led_designator} (${cur.led.mcu_pin_name})`;
+  document.getElementById('led-status-sub').textContent = `${cur.led.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击启动 SWD 真机同步闪烁`;
+  document.getElementById('mcu-wire-cmd').textContent = `READY: ${cur.mcu.part || cur.mcu.family.toUpperCase()} ${cur.led.mcu_pin_name}`;
+}
+
+async function probeSwdChip() {
+  const mcuPart = (appState.loaded && appState.loaded.summary.mcus && appState.loaded.summary.mcus[0])
+    ? appState.loaded.summary.mcus[0].part : '';
+  const wireEl = document.getElementById('mcu-wire-cmd');
+  if (wireEl) wireEl.textContent = '⏳ 正在通过 SWD 烧录器握手读芯片 ID...';
+  const res = await apiPost('/api/mcu/probe', { mcu_part: mcuPart });
+  if (res.ok) {
+    const infoTxt = `✅ SWD在线: ${res.chip_detected} (${res.core}) | IDCODE=${res.dbgmcu_idcode} | 探头=${res.probe}`;
+    if (wireEl) wireEl.textContent = infoTxt;
+    document.getElementById('mcu-transport').textContent = 'SWD真机在线';
+    document.getElementById('mcu-transport').className = 'tag pass';
+    document.getElementById('dot-swd').className = 'dot ok';
+    document.getElementById('txt-swd').textContent = 'SWD已连';
+    document.getElementById('led-status-sub').textContent = `${res.chip_detected} · ${res.core} 在线就绪`;
+  } else {
+    if (wireEl) wireEl.textContent = '❌ ' + (res.error || 'SWD 连接失败');
+    alert(res.error || 'SWD 烧录器握手失败');
   }
 }
 
 async function triggerMcuBlink(mode) {
   if (!appState.loaded) return;
   stopBlink();
+  const cur = getSelectedMcuLed();
   const mcuStep = appState.loaded.plan.steps.find(s => s.mcu_action);
-  if (!mcuStep || !mcuStep.mcu_action) return;
-  const act = mcuStep.mcu_action;
-  const color = (mcuStep.expected && mcuStep.expected.led_color) || 'green';
+  const fam = cur ? cur.mcu.family : (mcuStep?.mcu_action?.family || 'stm32');
+  const mcuPart = cur ? (cur.mcu.part || '') : (mcuStep?.mcu_action?.mcu_part || '');
+  const pinName = cur ? cur.led.mcu_pin_name : (mcuStep?.mcu_action?.pin_name || 'PC13');
+  const activeLvl = cur ? cur.led.active_level : (mcuStep?.mcu_action?.active_level || 'low');
+  const color = (cur && cur.led.color) || (mcuStep?.expected?.led_color) || 'green';
   const res = await apiPost('/api/mcu/control', {
-    family: act.family, pin_name: act.pin_name, mode, freq_hz: act.freq_hz || 1.0,
-    active_level: act.active_level || 'low', port: appState.esp32Port, led_color: color,
+    family: fam, mcu_part: mcuPart, pin_name: pinName, mode, freq_hz: 1.0,
+    active_level: activeLvl, port: appState.esp32Port, led_color: color,
   });
   if (!res.ok) { alert(res.error || '控灯被拦截'); return; }
   const r = res.result;
-  document.getElementById('mcu-transport').textContent = r.transport;
+  const badge = document.getElementById('mcu-transport');
+  badge.textContent = r.transport === 'swd_live' ? '✅ 真机SWD直控' : r.transport;
+  badge.className = 'tag ' + (r.transport === 'swd_live' ? 'pass' : 'cold');
   document.getElementById('mcu-wire-cmd').textContent = r.wire_command;
   const ledEl = document.getElementById('virtual-led');
   if (mode === 'blink') {
-    document.getElementById('led-status-title').textContent = `${r.pin_name} @ ${r.freq_hz}Hz 闪烁中`;
-    let on = false;
+    document.getElementById('led-status-title').textContent = `${r.pin_name} @ ${r.freq_hz}Hz ${r.transport === 'swd_live' ? '真机闪烁中' : '演示闪烁'}`;
+    document.getElementById('led-status-sub').textContent = r.message;
+    let on = true;
+    ledEl.className = 'virtual-led on ' + color;
     appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, 500);
   } else {
-    document.getElementById('led-status-title').textContent = '已停止';
+    document.getElementById('led-status-title').textContent = '已停止（已释放 SWD 释放核运行）';
+    document.getElementById('led-status-sub').textContent = r.message;
   }
 }
 

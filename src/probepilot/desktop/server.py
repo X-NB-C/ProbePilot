@@ -34,7 +34,7 @@ from probepilot.hil.models import DmmReading
 from probepilot.hil.replay import list_replay_fixtures, load_replay_fixture
 from probepilot.hil.scpi_scope import capture_tektronix_metrics, list_scpi_scopes
 from probepilot.hil.ut61eplus import Ut61ePlusDevice, find_ut61e_hid_paths
-from probepilot.mcu.controller import control_mcu_led, scan_mcu_interfaces
+from probepilot.mcu.controller import control_mcu_led, probe_swd_target, scan_mcu_interfaces
 from probepilot.planner.testplan import DebugTestPlan, generate_debug_plan
 
 
@@ -750,6 +750,16 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     self._send_json({"ok": True, "check": check.to_dict()})
                     return
 
+                if path == "/api/mcu/probe":
+                    with state.lock:
+                        ir = state.active_ir
+                    mcu_part = str(body.get("mcu_part") or "")
+                    if not mcu_part and ir and ir.topology and ir.topology.mcus:
+                        mcu_part = ir.topology.mcus[0].part
+                    res = probe_swd_target(mcu_part=mcu_part)
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+
                 if path == "/api/mcu/control":
                     with state.lock:
                         ir = state.active_ir
@@ -782,6 +792,9 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                                 status=400,
                             )
                             return
+                    mcu_part = str(body.get("mcu_part") or "")
+                    if not mcu_part and ir is not None and ir.topology is not None and ir.topology.mcus:
+                        mcu_part = ir.topology.mcus[0].part
                     res = control_mcu_led(
                         family=str(body.get("family") or "stm32"),
                         pin_name=str(body.get("pin_name") or "PC13"),
@@ -790,6 +803,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         active_level=str(body.get("active_level") or "low"),
                         port=body.get("port") or None,
                         led_color=str(body.get("led_color") or "green"),
+                        mcu_part=mcu_part,
                     )
                     self._send_json({"ok": res.ok, "result": res.to_dict()})
                     return

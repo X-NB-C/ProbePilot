@@ -125,9 +125,15 @@ class TestProbePilotCore(unittest.TestCase):
         self.assertEqual(chk_unknown.verdict, "warning")
 
     def test_mcu_control_and_visual_mismatch_diagnosis(self) -> None:
+        from probepilot.mcu.controller import stop_live_swd_blink
+
         r1 = control_mcu_led("stm32", "PC13", mode="blink", freq_hz=1.0, active_level="low")
+        stop_live_swd_blink()
         self.assertTrue(r1.ok)
-        self.assertIn("0x40011010", r1.wire_command)
+        self.assertTrue(
+            any(addr in r1.wire_command for addr in ("0x40011010", "0x40020818", "0x58020818")),
+            f"Unexpected STM32 GPIOC BSRR address in: {r1.wire_command}",
+        )
 
         r2 = control_mcu_led("esp32", "GPIO2", mode="blink", freq_hz=1.0, active_level="high")
         self.assertTrue(r2.ok)

@@ -1,12 +1,17 @@
-"""MCU control bridge for STM32 (SWD) and ESP32 (UART/USB-JTAG) with graceful Replay fallback."""
+"""MCU control bridge for STM32 (live pyOCD/CMSIS-DAP SWD) and ESP32 (UART) with graceful Replay fallback."""
 
 from __future__ import annotations
 
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
+import time
+import zipfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 
@@ -22,23 +27,104 @@ class McuControlResult:
     message: str
     wire_command: str
     expected_animation: dict[str, Any] = field(default_factory=dict)
+    hardware_info: dict[str, Any] = field(default_factory=dict)
     timestamp_utc: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-# STM32F1xx GPIO base addresses for transparent SWD register-level control
-_STM32F1_GPIO_BASE = {
-    "A": 0x40010800,
-    "B": 0x40010C00,
-    "C": 0x40011000,
-    "D": 0x40011400,
-}
+def _parse_stm32_pin(pin_name: str) -> tuple[str, int] | None:
+    m = re.search(r"P([A-K])(\d{1,2})", pin_name.upper())
+    if not m:
+        return None
+    bit = int(m.group(2))
+    if not (0 <= bit <= 15):
+        return None
+    return m.group(1), bit
+
+
+def _parse_esp32_gpio(pin_name: str) -> int:
+    m = re.search(r"(?:GPIO|IO)(\d{1,2})", pin_name.upper())
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"(\d{1,2})", pin_name)
+    return int(m2.group(1)) if m2 else 2
+
+
+def _stm32_series(mcu_part: str) -> str:
+    up = (mcu_part or "").upper()
+    if "STM32H7" in up or "H743" in up or "H750" in up or "H7B0" in up:
+        return "h7"
+    if "STM32F4" in up or "STM32F7" in up or "STM32G4" in up or "STM32L4" in up:
+        return "f4"
+    return "f1"
+
+
+def _stm32_gpio_regs(mcu_part: str, port_letter: str) -> dict[str, int | str]:
+    """Return verified RCC clock-enable & GPIO register addresses for STM32F1 / F4 / H7."""
+    idx = ord(port_letter.upper()) - ord("A")
+    series = _stm32_series(mcu_part)
+    if series == "h7":
+        # RM0433 / stm32h743xx.h: D3_AHB1PERIPH_BASE = 0x58020000, RCC_BASE = 0x58024400, AHB4ENR = +0xE0
+        base = 0x58020000 + idx * 0x400
+        return {
+            "series": "h7",
+            "rcc_enr": 0x580244E0,
+            "rcc_bit": idx,
+            "base": base,
+            "moder": base + 0x00,
+            "otyper": base + 0x04,
+            "bsrr": base + 0x18,
+            "odr": base + 0x14,
+        }
+    if series == "f4":
+        base = 0x40020000 + idx * 0x400
+        return {
+            "series": "f4",
+            "rcc_enr": 0x40023830,
+            "rcc_bit": idx,
+            "base": base,
+            "moder": base + 0x00,
+            "otyper": base + 0x04,
+            "bsrr": base + 0x18,
+            "odr": base + 0x14,
+        }
+    # STM32F1xx default
+    base = 0x40010800 + idx * 0x400
+    return {
+        "series": "f1",
+        "rcc_enr": 0x40021018,
+        "rcc_bit": idx + 2,
+        "base": base,
+        "crl": base + 0x00,
+        "crh": base + 0x04,
+        "bsrr": base + 0x10,
+        "odr": base + 0x0C,
+    }
+
+
+def list_pyocd_probes() -> list[dict[str, str]]:
+    """Return connected CMSIS-DAP / WCH-Link / ST-Link probes via pyOCD (non-blocking)."""
+    try:
+        from pyocd.core.helpers import ConnectHelper  # type: ignore
+
+        probes = ConnectHelper.get_all_connected_probes(blocking=False) or []
+        return [
+            {
+                "unique_id": str(getattr(p, "unique_id", "")),
+                "description": str(getattr(p, "description", "CMSIS-DAP Probe")),
+                "vendor": str(getattr(p, "vendor_name", "")),
+                "product": str(getattr(p, "product_name", "")),
+            }
+            for p in probes
+        ]
+    except Exception:
+        return []
 
 
 def scan_mcu_interfaces() -> dict[str, Any]:
-    """Scan available SWD tools (STM32) and USB-Serial ports (ESP32), filtering out Bluetooth COM ports."""
+    """Scan connected SWD probes (CMSIS-DAP / ST-Link), CLI tools, and USB-Serial ports."""
     swd_tools = {
         "STM32_Programmer_CLI": shutil.which("STM32_Programmer_CLI"),
         "openocd": shutil.which("openocd"),
@@ -46,6 +132,15 @@ def scan_mcu_interfaces() -> dict[str, Any]:
         "st-flash": shutil.which("st-flash"),
     }
     available_swd = {k: v for k, v in swd_tools.items() if v}
+    pyocd_installed = False
+    swd_probes: list[dict[str, str]] = []
+    try:
+        import pyocd  # type: ignore  # noqa: F401
+
+        pyocd_installed = True
+        swd_probes = list_pyocd_probes()
+    except ImportError:
+        pyocd_installed = False
 
     serial_ports: list[dict[str, str]] = []
     pyserial_ok = False
@@ -64,26 +159,253 @@ def scan_mcu_interfaces() -> dict[str, Any]:
 
     return {
         "swd_tools": available_swd,
-        "swd_ready": len(available_swd) > 0,
+        "pyocd_installed": pyocd_installed,
+        "swd_probes": swd_probes,
+        "swd_ready": len(swd_probes) > 0 or len(available_swd) > 0,
         "pyserial_installed": pyserial_ok,
         "serial_ports": serial_ports,
         "esp32_serial_ready": len(serial_ports) > 0,
     }
 
 
-def _parse_stm32_pin(pin_name: str) -> tuple[str, int] | None:
-    m = re.search(r"P([A-D])(\d{1,2})", pin_name.upper())
-    if not m:
-        return None
-    return m.group(1), int(m.group(2))
+def _decode_cortex_cpuid(cpuid: int) -> str:
+    part = (cpuid >> 4) & 0xFFF
+    rev = (cpuid >> 20) & 0xF
+    patch = cpuid & 0xF
+    names = {
+        0xC20: "Cortex-M0",
+        0xC60: "Cortex-M0+",
+        0xC23: "Cortex-M3",
+        0xC24: "Cortex-M4",
+        0xC27: "Cortex-M7",
+        0xD21: "Cortex-M33",
+    }
+    return f"{names.get(part, f'ARM-0x{part:03X}')} r{rev}p{patch}"
 
 
-def _parse_esp32_gpio(pin_name: str) -> int:
-    m = re.search(r"(?:GPIO|IO)(\d{1,2})", pin_name.upper())
-    if m:
-        return int(m.group(1))
-    m2 = re.search(r"(\d{1,2})", pin_name)
-    return int(m2.group(1)) if m2 else 2
+def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
+    """Connect briefly via pyOCD SWD, verify target is alive, and read CPUID + DBGMCU_IDCODE."""
+    try:
+        from pyocd.core.helpers import ConnectHelper  # type: ignore
+    except ImportError:
+        return {"ok": False, "error": "未安装 pyocd（请运行 pip install pyocd）。"}
+
+    # Pause any active blink session briefly so probes don't conflict
+    _LIVE_BLINKER.stop()
+    try:
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override="cortex_m",
+            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "error": "未检测到已连接的 CMSIS-DAP / WCH-Link / ST-Link 烧录器。"}
+        with session:
+            target = session.target
+            cpuid = target.read32(0xE000ED00)
+            core_name = _decode_cortex_cpuid(cpuid)
+            series = _stm32_series(mcu_part)
+            # Auto-detect H7 if Cortex-M7 core is found!
+            if ((cpuid >> 4) & 0xFFF) == 0xC27:
+                series = "h7"
+            dbgmcu = 0
+            try:
+                dbgmcu = target.read32(0x5C001000 if series == "h7" else 0xE0042000)
+            except Exception:
+                pass
+            dev_id = dbgmcu & 0xFFF
+            chip_hint = {
+                0x450: "STM32H742/H743/H750/H753",
+                0x480: "STM32H7A3/H7B0/H7B3",
+                0x410: "STM32F103 Medium-density",
+                0x414: "STM32F103 High-density",
+                0x413: "STM32F405/F407",
+                0x431: "STM32F411",
+            }.get(dev_id, mcu_part or f"DevID 0x{dev_id:03X}")
+            return {
+                "ok": True,
+                "probe": str(session.probe.description),
+                "unique_id": str(session.probe.unique_id),
+                "cpuid": f"0x{cpuid:08X}",
+                "core": core_name,
+                "dbgmcu_idcode": f"0x{dbgmcu:08X}",
+                "chip_detected": chip_hint,
+                "series": series,
+            }
+    except Exception as exc:
+        return {"ok": False, "error": f"SWD 握手失败（请检查板卡供电及 SWDIO/SWCLK/GND 接线）：{exc}"}
+
+
+class _LiveSwdBlinker:
+    """Thread-safe live SWD register-level LED controller (no firmware needed!)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stop_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._active_info: dict[str, Any] = {}
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_evt.set()
+            t = self._thread
+            self._thread = None
+            self._active_info = {}
+        if t is not None and t.is_alive():
+            t.join(timeout=2.5)
+
+    def _configure_pin_output(self, target: Any, regs: dict[str, int | str], bit: int) -> None:
+        rcc_enr = int(regs["rcc_enr"])
+        rcc_bit = int(regs["rcc_bit"])
+        enr_val = target.read32(rcc_enr)
+        if not (enr_val & (1 << rcc_bit)):
+            target.write32(rcc_enr, enr_val | (1 << rcc_bit))
+            _ = target.read32(rcc_enr)  # Read-back barrier
+
+        if regs["series"] in ("h7", "f4"):
+            moder_addr = int(regs["moder"])
+            otyper_addr = int(regs["otyper"])
+            moder = target.read32(moder_addr)
+            moder = (moder & ~(0b11 << (bit * 2))) | (0b01 << (bit * 2))  # General purpose output
+            target.write32(moder_addr, moder)
+            otyper = target.read32(otyper_addr)
+            target.write32(otyper_addr, otyper & ~(1 << bit))  # Push-pull
+        else:
+            # STM32F1 CRL/CRH (0b0010 = Output 2MHz push-pull)
+            cr_addr = int(regs["crl"]) if bit < 8 else int(regs["crh"])
+            shift = (bit % 8) * 4
+            cr = target.read32(cr_addr)
+            cr = (cr & ~(0xF << shift)) | (0x2 << shift)
+            target.write32(cr_addr, cr)
+
+    def apply(
+        self,
+        mcu_part: str,
+        port_letter: str,
+        bit: int,
+        mode: str,
+        freq_hz: float,
+        active_level: str,
+    ) -> dict[str, Any]:
+        self.stop()
+        try:
+            from pyocd.core.helpers import ConnectHelper  # type: ignore
+        except ImportError:
+            return {"ok": False, "reason": "pyocd_not_installed"}
+
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override="cortex_m",
+            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "reason": "no_probe"}
+
+        try:
+            session.open()
+            target = session.target
+            cpuid = target.read32(0xE000ED00)
+            core_name = _decode_cortex_cpuid(cpuid)
+            eff_part = mcu_part
+            if not eff_part and ((cpuid >> 4) & 0xFFF) == 0xC27:
+                eff_part = "STM32H743"
+            regs = _stm32_gpio_regs(eff_part, port_letter)
+            bsrr_addr = int(regs["bsrr"])
+            on_mask = (1 << (bit + 16)) if active_level == "low" else (1 << bit)
+            off_mask = (1 << bit) if active_level == "low" else (1 << (bit + 16))
+
+            # Halt core while controlling LED directly via SWD so any flashed firmware doesn't overwrite GPIO
+            if mode in ("on", "blink", "toggle"):
+                try:
+                    target.halt()
+                except Exception:
+                    pass
+                self._configure_pin_output(target, regs, bit)
+
+            if mode == "off":
+                try:
+                    target.halt()
+                    self._configure_pin_output(target, regs, bit)
+                    target.write32(bsrr_addr, off_mask)
+                    target.resume()
+                finally:
+                    session.close()
+                return {
+                    "ok": True,
+                    "probe": str(session.probe.description),
+                    "core": core_name,
+                    "regs": regs,
+                    "bsrr_addr": bsrr_addr,
+                    "on_mask": on_mask,
+                    "off_mask": off_mask,
+                }
+
+            if mode == "on":
+                target.write32(bsrr_addr, on_mask)
+                session.close()
+                return {
+                    "ok": True,
+                    "probe": str(session.probe.description),
+                    "core": core_name,
+                    "regs": regs,
+                    "bsrr_addr": bsrr_addr,
+                    "on_mask": on_mask,
+                    "off_mask": off_mask,
+                }
+
+            # Live continuous 1Hz blink loop in background thread
+            half_period = 0.5 / max(freq_hz, 0.2)
+            stop_evt = threading.Event()
+
+            def _blink_worker() -> None:
+                led_on = True
+                try:
+                    while not stop_evt.is_set():
+                        target.write32(bsrr_addr, on_mask if led_on else off_mask)
+                        led_on = not led_on
+                        stop_evt.wait(half_period)
+                    try:
+                        target.write32(bsrr_addr, off_mask)
+                        target.resume()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+
+            t = threading.Thread(target=_blink_worker, name="ProbePilot-SWD-Blink", daemon=True)
+            with self._lock:
+                self._stop_evt = stop_evt
+                self._thread = t
+                self._active_info = {"pin": f"P{port_letter}{bit}", "freq_hz": freq_hz}
+            t.start()
+            return {
+                "ok": True,
+                "probe": str(session.probe.description),
+                "core": core_name,
+                "regs": regs,
+                "bsrr_addr": bsrr_addr,
+                "on_mask": on_mask,
+                "off_mask": off_mask,
+            }
+        except Exception as exc:
+            try:
+                session.close()
+            except Exception:
+                pass
+            return {"ok": False, "reason": str(exc)}
+
+
+_LIVE_BLINKER = _LiveSwdBlinker()
+
+
+def stop_live_swd_blink() -> None:
+    """Stop any running live SWD blink thread and release the debug probe."""
+    _LIVE_BLINKER.stop()
 
 
 def control_mcu_led(
@@ -95,8 +417,9 @@ def control_mcu_led(
     port: str | None = None,
     led_color: str = "green",
     allow_replay_fallback: bool = True,
+    mcu_part: str = "",
 ) -> McuControlResult:
-    """Trigger an MCU LED action via real SWD/UART when connected, or synchronized Replay mode otherwise."""
+    """Trigger an MCU LED action via live pyOCD/SWD or UART when connected, or synchronized Replay mode otherwise."""
     fam = family.lower().strip()
     expected_anim = {
         "mode": mode,
@@ -110,17 +433,46 @@ def control_mcu_led(
     if fam in ("stm32", "ch32"):
         parsed = _parse_stm32_pin(pin_name)
         port_letter, bit = parsed if parsed else ("C", 13)
-        base = _STM32F1_GPIO_BASE.get(port_letter, 0x40011000)
-        bsrr_addr = base + 0x10
-        # Active low: LED ON = reset bit (bit + 16), LED OFF = set bit (bit)
+        regs = _stm32_gpio_regs(mcu_part, port_letter)
+        bsrr_addr = int(regs["bsrr"])
         on_mask = (1 << (bit + 16)) if active_level == "low" else (1 << bit)
         off_mask = (1 << bit) if active_level == "low" else (1 << (bit + 16))
         wire_cmd = (
-            f"SWD::STM32 P{port_letter}{bit} | BSRR@0x{bsrr_addr:08X} "
+            f"SWD::STM32({str(regs['series']).upper()}) P{port_letter}{bit} | "
+            f"RCC@0x{int(regs['rcc_enr']):08X} BSRR@0x{bsrr_addr:08X} "
             f"ON=0x{on_mask:08X} OFF=0x{off_mask:08X} mode={mode} freq={freq_hz:g}Hz"
         )
 
-        # Attempt real STM32_Programmer_CLI if present
+        # 1. Try real live pyOCD CMSIS-DAP / WCH-Link / ST-Link register control first!
+        live = _LIVE_BLINKER.apply(
+            mcu_part=mcu_part,
+            port_letter=port_letter,
+            bit=bit,
+            mode=mode,
+            freq_hz=freq_hz,
+            active_level=active_level,
+        )
+        if live.get("ok"):
+            real_regs = live.get("regs") or regs
+            real_wire = (
+                f"SWD_LIVE({live.get('probe')}) | {live.get('core')} P{port_letter}{bit} | "
+                f"BSRR@0x{int(real_regs['bsrr']):08X} ON=0x{on_mask:08X} {mode}@{freq_hz:g}Hz"
+            )
+            return McuControlResult(
+                ok=True,
+                family=fam,
+                transport="swd_live",
+                pin_name=f"P{port_letter}{bit}",
+                mode=mode,
+                freq_hz=freq_hz,
+                active_level=active_level,
+                message=f"✅ 已通过真机烧录器 ({live.get('probe')}) SWD 直控 {live.get('core')} P{port_letter}{bit}（{mode} @ {freq_hz:g}Hz）！",
+                wire_command=real_wire,
+                expected_animation=expected_anim,
+                hardware_info={"probe": live.get("probe"), "core": live.get("core")},
+            )
+
+        # 2. Try STM32_Programmer_CLI if present
         cli = shutil.which("STM32_Programmer_CLI")
         if cli:
             val_hex = f"0x{on_mask:08X}" if mode in ("on", "blink") else f"0x{off_mask:08X}"
@@ -156,7 +508,7 @@ def control_mcu_led(
                 mode=mode,
                 freq_hz=freq_hz,
                 active_level=active_level,
-                message="未检测到 ST-Link / DAP-Link 调试器或未安装 STM32_Programmer_CLI。",
+                message=f"SWD 烧录器连接失败：{live.get('reason', '未检测到探头')}",
                 wire_command=wire_cmd,
                 expected_animation=expected_anim,
             )
@@ -170,8 +522,8 @@ def control_mcu_led(
             freq_hz=freq_hz,
             active_level=active_level,
             message=(
-                f"未检测到外接 ST-Link，已自动降级为【同频预期演示模式】（目标引脚 P{port_letter}{bit}，{freq_hz:g}Hz）。"
-                "接入真实烧录器后将自动切换为 SWD 真机控制。"
+                f"未检测到在线 SWD 烧录器，已自动进入【同频预期演示模式】（目标引脚 P{port_letter}{bit}，{freq_hz:g}Hz）。"
+                "插上 CMSIS-DAPLink / ST-Link 并给板卡上电后将自动切换为 SWD 真机直控。"
             ),
             wire_command=wire_cmd,
             expected_animation=expected_anim,
