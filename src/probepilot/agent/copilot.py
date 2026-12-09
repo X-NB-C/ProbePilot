@@ -209,11 +209,39 @@ _COPILOT_SYSTEM_PROMPT = (
 )
 
 _TOOL_CALL_PAT = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", flags=re.DOTALL | re.IGNORECASE)
+_DSML_SEP = r"[\s|｜│丨]*"
+_DSML_BLOCK_PAT = re.compile(
+    rf"<{_DSML_SEP}DSML{_DSML_SEP}(?:function_)?calls\s*>.*?</{_DSML_SEP}DSML{_DSML_SEP}(?:function_)?calls\s*>",
+    flags=re.DOTALL | re.IGNORECASE,
+)
+_DSML_INVOKE_PAT = re.compile(
+    rf"<{_DSML_SEP}DSML{_DSML_SEP}invoke\s+name=[\"']([^\"']+)[\"']\s*>(.*?)</{_DSML_SEP}DSML{_DSML_SEP}invoke\s*>",
+    flags=re.DOTALL | re.IGNORECASE,
+)
+_DSML_PARAM_PAT = re.compile(
+    rf"<{_DSML_SEP}DSML{_DSML_SEP}parameter\s+name=[\"']([^\"']+)[\"'][^>]*>(.*?)</{_DSML_SEP}DSML{_DSML_SEP}parameter\s*>",
+    flags=re.DOTALL | re.IGNORECASE,
+)
+
+
+def _coerce_param_value(raw_val: str) -> Any:
+    s = raw_val.strip()
+    if not s:
+        return ""
+    if s[0] in "{[\"" or s in ("true", "false", "null") or re.fullmatch(r"-?\d+(?:\.\d+)?", s):
+        try:
+            return json.loads(s)
+        except json.JSONDecodeError:
+            pass
+    return s
 
 
 def _extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse both standard `<tool_call>` JSON blocks and DeepSeek native DSML `<｜DSML｜invoke>` blocks."""
     calls: list[tuple[str, dict[str, Any]]] = []
-    for m in _TOOL_CALL_PAT.finditer(text or ""):
+    src = text or ""
+
+    for m in _TOOL_CALL_PAT.finditer(src):
         raw = m.group(1).strip()
         try:
             obj = json.loads(raw)
@@ -222,11 +250,30 @@ def _extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
         if isinstance(obj, dict) and obj.get("name"):
             args = obj.get("arguments")
             calls.append((str(obj["name"]).strip(), args if isinstance(args, dict) else {}))
+
+    # Also parse DeepSeek native DSML `< | | DSML | | invoke name="...">` syntax!
+    for m in _DSML_INVOKE_PAT.finditer(src):
+        tname = m.group(1).strip()
+        body = m.group(2)
+        params: dict[str, Any] = {}
+        for pm in _DSML_PARAM_PAT.finditer(body):
+            pname = pm.group(1).strip()
+            pval = _coerce_param_value(pm.group(2))
+            if pname == "arguments" and isinstance(pval, dict):
+                params.update(pval)
+            else:
+                params[pname] = pval
+        if tname:
+            calls.append((tname, params))
+
     return calls
 
 
 def _strip_tool_calls(text: str) -> str:
-    return _TOOL_CALL_PAT.sub("", text or "").strip()
+    s = _TOOL_CALL_PAT.sub("", text or "")
+    s = _DSML_BLOCK_PAT.sub("", s)
+    s = _DSML_INVOKE_PAT.sub("", s)
+    return s.strip()
 
 
 def _try_offline_hardware_intent(question: str, tool_ctx: HardwareToolContext | None) -> list[dict[str, Any]]:
@@ -329,47 +376,73 @@ def _finalize_usage(acc: dict[str, int]) -> dict[str, Any]:
 
 
 class _ToolTagStreamFilter:
-    """Suppress `<tool_call>...</tool_call>` blocks from visible live stream while forwarding prose immediately."""
+    """Suppress `<tool_call>` and DeepSeek `<｜DSML｜...>` blocks from visible live stream while forwarding prose."""
 
-    _OPEN = "<tool_call>"
-    _CLOSE = "</tool_call>"
+    _TOOL_OPEN = re.compile(r"<tool_call>", flags=re.IGNORECASE)
+    _TOOL_CLOSE = re.compile(r"</tool_call>", flags=re.IGNORECASE)
+    _DSML_OPEN = re.compile(rf"<{_DSML_SEP}DSML{_DSML_SEP}(?:function_)?calls\s*>", flags=re.IGNORECASE)
+    _DSML_CLOSE = re.compile(rf"</{_DSML_SEP}DSML{_DSML_SEP}(?:function_)?calls\s*>", flags=re.IGNORECASE)
+    _DSML_INV_OPEN = re.compile(rf"<{_DSML_SEP}DSML{_DSML_SEP}invoke\b[^>]*>", flags=re.IGNORECASE)
+    _DSML_INV_CLOSE = re.compile(rf"</{_DSML_SEP}DSML{_DSML_SEP}invoke\s*>", flags=re.IGNORECASE)
+    _PARTIAL_TAIL = re.compile(r"<(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|[\s|｜│丨]+(?:D(?:S(?:M(?:L(?:[\s|｜│丨]*(?:f(?:u(?:n(?:c(?:t(?:i(?:o(?:n(?:_)?)?)?)?)?)?)?)?|c(?:a(?:l(?:l(?:s)?)?)?)?|i(?:n(?:v(?:o(?:k(?:e)?)?)?)?)?)?)?)?)?)?)?)$", flags=re.IGNORECASE)
 
     def __init__(self) -> None:
         self._buf = ""
-        self._in_tag = False
+        self._mode: str | None = None  # None | "tool" | "dsml_calls" | "dsml_invoke"
 
     def feed(self, chunk: str) -> str:
         self._buf += chunk
         out: list[str] = []
         while self._buf:
-            if self._in_tag:
-                end_idx = self._buf.lower().find(self._CLOSE)
-                if end_idx == -1:
-                    if len(self._buf) > 20:
-                        self._buf = self._buf[-20:]
+            if self._mode == "tool":
+                m = self._TOOL_CLOSE.search(self._buf)
+                if not m:
+                    if len(self._buf) > 32:
+                        self._buf = self._buf[-32:]
                     break
-                self._buf = self._buf[end_idx + len(self._CLOSE) :]
-                self._in_tag = False
+                self._buf = self._buf[m.end() :]
+                self._mode = None
+            elif self._mode == "dsml_calls":
+                m = self._DSML_CLOSE.search(self._buf)
+                if not m:
+                    if len(self._buf) > 48:
+                        self._buf = self._buf[-48:]
+                    break
+                self._buf = self._buf[m.end() :]
+                self._mode = None
+            elif self._mode == "dsml_invoke":
+                m = self._DSML_INV_CLOSE.search(self._buf)
+                if not m:
+                    if len(self._buf) > 48:
+                        self._buf = self._buf[-48:]
+                    break
+                self._buf = self._buf[m.end() :]
+                self._mode = None
             else:
-                low = self._buf.lower()
-                idx = low.find(self._OPEN)
-                if idx != -1:
-                    if idx > 0:
-                        out.append(self._buf[:idx])
-                    self._buf = self._buf[idx + len(self._OPEN) :]
-                    self._in_tag = True
+                # Find earliest complete opening tag among <tool_call>, DSML calls, DSML invoke
+                candidates: list[tuple[int, int, str]] = []
+                for pat, mode in (
+                    (self._TOOL_OPEN, "tool"),
+                    (self._DSML_OPEN, "dsml_calls"),
+                    (self._DSML_INV_OPEN, "dsml_invoke"),
+                ):
+                    m = pat.search(self._buf)
+                    if m:
+                        candidates.append((m.start(), m.end(), mode))
+                if candidates:
+                    candidates.sort(key=lambda x: x[0])
+                    st, en, mode = candidates[0]
+                    if st > 0:
+                        out.append(self._buf[:st])
+                    self._buf = self._buf[en:]
+                    self._mode = mode
                 else:
-                    # Keep possible partial `<tool_call>` prefix at tail
-                    keep = 0
-                    max_k = min(len(self._OPEN) - 1, len(self._buf))
-                    for k in range(max_k, 0, -1):
-                        if low.endswith(self._OPEN[:k]):
-                            keep = k
-                            break
-                    if keep > 0:
-                        if len(self._buf) > keep:
-                            out.append(self._buf[:-keep])
-                        self._buf = self._buf[-keep:]
+                    # Keep possible partial `<tool_call>` or `< | | DSML | | calls>` prefix at tail
+                    pm = self._PARTIAL_TAIL.search(self._buf)
+                    if pm:
+                        if pm.start() > 0:
+                            out.append(self._buf[: pm.start()])
+                        self._buf = self._buf[pm.start() :]
                     else:
                         out.append(self._buf)
                         self._buf = ""
@@ -377,7 +450,7 @@ class _ToolTagStreamFilter:
         return "".join(out)
 
     def flush(self) -> str:
-        if self._in_tag:
+        if self._mode is not None:
             self._buf = ""
             return ""
         rem = self._buf

@@ -440,10 +440,25 @@ class TestProbePilotCore(unittest.TestCase):
         self.assertEqual(m1[0]["content"], m2[0]["content"])
         self.assertEqual(m1[1]["content"], m2[1]["content"])
 
-        # Stream tag filter must hide `<tool_call>...</tool_call>` split across chunks while forwarding prose
+        # Stream tag filter must hide `<tool_call>...</tool_call>` AND DeepSeek native DSML blocks
         flt = _ToolTagStreamFilter()
         vis = flt.feed("先查芯片<tool_") + flt.feed('call>{"name":"probe_swd_chip"}</tool_') + flt.feed("call>完成") + flt.flush()
         self.assertEqual(vis, "先查芯片完成")
+
+        dsml_sample = (
+            '加速中\n< | | DSML | | calls>\n'
+            '< | | DSML | | invoke name="run_gpio_sequence">\n'
+            '< | | DSML | | parameter name="arguments" string="false">{"preset": "running_light", "step_ms": 80}</ | | DSML | | parameter>\n'
+            '</ | | DSML | | invoke>\n'
+            '</ | | DSML | | calls>\n好了'
+        )
+        dsml_calls = _extract_tool_calls(dsml_sample)
+        self.assertEqual(len(dsml_calls), 1)
+        self.assertEqual(dsml_calls[0][0], "run_gpio_sequence")
+        self.assertEqual(dsml_calls[0][1]["step_ms"], 80)
+        flt2 = _ToolTagStreamFilter()
+        vis2 = "".join(flt2.feed(dsml_sample[i : i + 7]) for i in range(0, len(dsml_sample), 7)) + flt2.flush()
+        self.assertEqual(vis2.strip(), "加速中\n\n好了")
 
         norm = _normalize_usage({"prompt_tokens": 2000, "completion_tokens": 100, "prompt_cache_hit_tokens": 1800})
         self.assertEqual(norm["cache_hit_tokens"], 1800)
