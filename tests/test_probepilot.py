@@ -272,7 +272,7 @@ class TestProbePilotCore(unittest.TestCase):
         topo_ir.components["Y1"] = ComponentIR(
             designator="Y1",
             value="25MHz",
-            pcb=PcbPlacementIR(pcb_file="p", pcb_id="y1", x=10, y=10, pad_nets={"1": "XTAL_IN", "2": "XTAL_OUT"}),
+            pcb=PcbPlacementIR(pcb_file="p", pcb_id="y1", x=10, y=10, angle=0.0, layer_id=1, pad_nets={"1": "XTAL_IN", "2": "XTAL_OUT"}),
         )
         topo_ir.components["U99"] = ComponentIR(
             designator="U99",
@@ -282,6 +282,8 @@ class TestProbePilotCore(unittest.TestCase):
                 pcb_id="u99",
                 x=50,
                 y=50,
+                angle=0.0,
+                layer_id=1,
                 pad_nets={
                     "1": "VCC_3V3",
                     "2": "GND",
