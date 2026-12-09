@@ -55,11 +55,13 @@ _LDO_RE = re.compile(r"(AMS1117|LM1117|LM317|LM78\d\d|LM79\d\d|ME6211|RT9013|XC6
 _BUCK_RE = re.compile(r"(SY8089|SY8303|TPS54|MP2315|MP1584|LM2596|XL4015|RY9121|BUCK|DC-DC)", re.IGNORECASE)
 _STM32_RE = re.compile(r"(STM32|GD32|APM32)", re.IGNORECASE)
 _ESP32_RE = re.compile(r"(ESP32|ESP8266)", re.IGNORECASE)
-_CH32_RE = re.compile(
-    r"(CH32|LKS32|AT32|MM32|HC32|HK32|CW32|N32G|LPC\d{3,4}|S32K|MIMXRT|ATMEGA|RP2040|NRF52|TMS320|MSP430|STC8|STC32|PIC\d{2})",
+_MCU_TAG_RE = re.compile(r"(单片机|微控制器|\bMCU\b|\bMPU\b|MICROCONTROLLER|CORTEX-M|RISC-V|\bDSP\b|\bFPGA\b)", re.IGNORECASE)
+_DEBUG_PIN_RE = re.compile(r"(SWDIO|SWCLK|SWD_IO|SWD_CLK|JTMS|JTCK|JTDO|JTDI|NRST|BOOT0|UPDI|SBWTDIO)", re.IGNORECASE)
+_DIGITAL_PERIPH_NET_RE = re.compile(
+    r"(TXD\d*|RXD\d*|UART|USART|SPI|MOSI|MISO|SCLK|I2C|SCL|SDA|CAN[HL_]?|PWM|ADC|DAC|GPIO|LED\d+|RELAY|KEY\d*|BTN|^P[A-K]\d{1,2}(?:_|$)|^P\d+_\d+)",
     re.IGNORECASE,
 )
-_SWD_PIN_RE = re.compile(r"\b(SWDIO|SWCLK|SWD_IO|SWD_CLK|JTMS|JTCK|PA13_TMS|PA14_TCK)\b", re.IGNORECASE)
+_CRYSTAL_RE = re.compile(r"(晶振|谐振器|XTAL|OSC|\d+(?:\.\d+)?\s*(?:MHZ|KHZ))", re.IGNORECASE)
 
 
 def iter_records(file_path: Path) -> Iterator[RawRecord]:
@@ -514,8 +516,11 @@ def _parse_epru_text(raw_text: str, ir: BoardIR, source_label: str = "board.epru
         if doc_type == "DEVICE" and rec_type == "META" and doc_uuid:
             if b.get("title"):
                 device_titles[doc_uuid] = str(b["title"])
-            if isinstance(b.get("attributes"), dict):
-                device_attrs[doc_uuid] = b["attributes"]
+            attrs_d = dict(b.get("attributes") or {}) if isinstance(b.get("attributes"), dict) else {}
+            if isinstance(b.get("tags"), list) and b["tags"]:
+                attrs_d["_tags"] = " ".join(str(x) for x in b["tags"])
+            if attrs_d:
+                device_attrs[doc_uuid] = attrs_d
             continue
 
         if doc_type == "FOOTPRINT" and rec_type == "PAD" and doc_uuid:
@@ -621,6 +626,8 @@ def _parse_epru_text(raw_text: str, ir: BoardIR, source_label: str = "board.epru
             mpn = val or (device_titles.get(dev_uuid) if dev_uuid else None)
         sym_uuid = _clean_str(merged.get("Symbol"))
         specs = {k: str(v) for k, v in merged.items() if k in _SPEC_KEYS and v not in (None, "", "-")}
+        if merged.get("_tags"):
+            specs["Tags"] = str(merged["_tags"])
 
         comp_x = _to_float(comp_body.get("x")) or 0.0
         comp_y = _to_float(comp_body.get("y")) or 0.0
@@ -1057,32 +1064,58 @@ def _extract_debug_topology(ir: BoardIR) -> DebugTopologyIR:
     leds: list[LedChainIR] = []
     test_points: list[TestPointIR] = []
 
-    # 1. Identify MCUs and Regulators
+    # Precompute crystal/oscillator nets so ANY IC clocked by an external crystal is detected structurally
+    crystal_nets: set[str] = set()
+    for comp in ir.components.values():
+        ctext = " ".join(filter(None, [comp.value, comp.manufacturer_part, comp.description, comp.specs.get("Tags")]))
+        du = comp.designator.upper()
+        if (du.startswith(("Y", "X")) and not du.startswith("X_")) or _CRYSTAL_RE.search(ctext):
+            if comp.pcb:
+                for n in comp.pcb.pad_nets.values():
+                    if n and n not in gnd_nets and n not in power_nets:
+                        crystal_nets.add(n)
+
+    # 1. Identify MCUs (part-number-agnostic circuit topology scoring!) and Regulators
     mcu_by_des: dict[str, McuInfoIR] = {}
     for comp in sorted(ir.components.values(), key=lambda c: c.designator):
         text = " ".join(
-            filter(None, [comp.manufacturer_part, comp.value, comp.description, comp.designator])
+            filter(None, [comp.manufacturer_part, comp.value, comp.description, comp.specs.get("Tags"), comp.designator])
         )
         pad_nets = comp.pcb.pad_nets if comp.pcb else {}
         px = comp.pcb.x if comp.pcb else (comp.sch_x or 0.0)
         py = comp.pcb.y if comp.pcb else (comp.sch_y or 0.0)
+        is_ic = comp.designator.upper().startswith(("U", "IC"))
+        pad_count = max(len(comp.pcb.pad_coords) if comp.pcb else 0, len(pad_nets), len(comp.pin_names))
+        all_signal_names = [str(n) for n in list(pad_nets.values()) + list(comp.pin_names.values()) if n]
 
-        has_swd_pins = comp.designator.upper().startswith(("U", "IC")) and any(
-            _SWD_PIN_RE.search(str(n)) for n in list(pad_nets.values()) + list(comp.pin_names.values())
-        )
-        is_generic_mcu_desc = comp.designator.upper().startswith(("U", "IC")) and any(
-            k in text.upper() for k in ("单片机", "微控制器", "MICROCONTROLLER", "CORTEX-M")
-        )
+        # Structural MCU evidence score (works on ANY brand/part number without hardcoding!)
+        mcu_score = 0
+        if is_ic:
+            if any(_DEBUG_PIN_RE.search(n) for n in all_signal_names):
+                mcu_score += 55  # SWDIO/SWCLK/JTAG/NRST/BOOT0 debug port
+            if crystal_nets and any(n in crystal_nets for n in pad_nets.values()):
+                mcu_score += 35  # Directly clocked by an external crystal/oscillator
+            if "CPU Core" in comp.specs or "CPU Maximum Speed" in comp.specs or _MCU_TAG_RE.search(text):
+                mcu_score += 45  # EDA library category/spec declares MCU/CPU Core
+            digital_hits = len({n.upper() for n in all_signal_names if _DIGITAL_PERIPH_NET_RE.search(n)})
+            if pad_count >= 16 and digital_hits >= 3:
+                mcu_score += 30  # Multi-pin digital controller driving UART/SPI/I2C/ADC/DAC/LED/GPIO nets
+            elif pad_count >= 24 and digital_hits >= 2:
+                mcu_score += 20
+            # Small bonus if well-known family name appears, purely for family/interface hinting
+            if _STM32_RE.search(text) or _ESP32_RE.search(text):
+                mcu_score += 45
 
-        if _STM32_RE.search(text) or _ESP32_RE.search(text) or _CH32_RE.search(text) or has_swd_pins or is_generic_mcu_desc:
+        if is_ic and mcu_score >= 45 and not _CRYSTAL_RE.search(text):
             if _STM32_RE.search(text):
                 family, iface = "stm32", "swd"
             elif _ESP32_RE.search(text):
                 family, iface = "esp32", "uart_usb"
-            elif "LKS32" in text.upper():
-                family, iface = "lks32", "swd"
             else:
-                family, iface = "arm_mcu", "swd"
+                # Infer family prefix cleanly from real part number (e.g. LKS32MC083 -> lks32, CH32V307 -> ch32)
+                m_fam = re.match(r"([A-Za-z]{2,6}\d{1,3})", (comp.manufacturer_part or "").strip())
+                family = m_fam.group(1).lower() if m_fam else "mcu"
+                iface = "swd" if any(_DEBUG_PIN_RE.search(n) for n in all_signal_names) else "swd_or_uart"
 
             debug_pins: dict[str, str] = {}
             vdd_nets: list[str] = []

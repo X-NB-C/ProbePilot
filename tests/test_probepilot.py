@@ -264,6 +264,52 @@ class TestProbePilotCore(unittest.TestCase):
             self.assertEqual(len(ir_v4.pcb_geometry.get("tracks", [])), 1)
             self.assertEqual(len(ir_v4.pcb_geometry.get("outlines", [])), 1)
 
+        # 4. Part-number-agnostic structural topology MCU detection (no prefix table needed!)
+        from probepilot.eda.models import BoardIR, ComponentIR, PcbPlacementIR
+        from probepilot.eda.parser import _detect_power_rails, _extract_debug_topology
+
+        topo_ir = BoardIR(project_name="ExoticMcuDemo", project_root=".", eprj3_file="demo")
+        topo_ir.components["Y1"] = ComponentIR(
+            designator="Y1",
+            value="25MHz",
+            pcb=PcbPlacementIR(pcb_file="p", pcb_id="y1", x=10, y=10, pad_nets={"1": "XTAL_IN", "2": "XTAL_OUT"}),
+        )
+        topo_ir.components["U99"] = ComponentIR(
+            designator="U99",
+            manufacturer_part="MY_EXOTIC_CHIP_999",
+            pcb=PcbPlacementIR(
+                pcb_file="p",
+                pcb_id="u99",
+                x=50,
+                y=50,
+                pad_nets={
+                    "1": "VCC_3V3",
+                    "2": "GND",
+                    "3": "XTAL_IN",
+                    "4": "XTAL_OUT",
+                    "5": "SWDIO",
+                    "6": "SWCLK",
+                    "7": "TXD0",
+                    "8": "LED1",
+                },
+            ),
+        )
+        topo_ir.nets = {
+            "VCC_3V3": ["U99.1"],
+            "GND": ["U99.2"],
+            "XTAL_IN": ["Y1.1", "U99.3"],
+            "XTAL_OUT": ["Y1.2", "U99.4"],
+            "SWDIO": ["U99.5"],
+            "SWCLK": ["U99.6"],
+            "TXD0": ["U99.7"],
+            "LED1": ["U99.8"],
+        }
+        topo_ir.power_rails = _detect_power_rails(topo_ir.nets)
+        topo = _extract_debug_topology(topo_ir)
+        self.assertEqual(len(topo.mcus), 1)
+        self.assertEqual(topo.mcus[0].designator, "U99")
+        self.assertEqual(topo.mcus[0].interface, "swd")
+
     def test_desktop_http_api_roundtrip(self) -> None:
         srv = create_server(host="127.0.0.1", port=0, workspace_root=REPO_ROOT)
         port = srv.server_address[1]
