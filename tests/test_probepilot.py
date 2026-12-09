@@ -311,6 +311,8 @@ class TestProbePilotCore(unittest.TestCase):
         self.assertEqual(len(topo.mcus), 1)
         self.assertEqual(topo.mcus[0].designator, "U99")
         self.assertEqual(topo.mcus[0].interface, "swd")
+        # Also verify off-board / connector-routed LED1 drive net on U99 is auto-detected!
+        self.assertTrue(any(l.led_designator == "LED1" and l.control_type == "mcu_gpio" and l.mcu_designator == "U99" for l in topo.leds))
 
     def test_desktop_http_api_roundtrip(self) -> None:
         srv = create_server(host="127.0.0.1", port=0, workspace_root=REPO_ROOT)

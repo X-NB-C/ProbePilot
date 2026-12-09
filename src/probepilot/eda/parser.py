@@ -61,6 +61,11 @@ _DIGITAL_PERIPH_NET_RE = re.compile(
     r"(TXD\d*|RXD\d*|UART|USART|SPI|MOSI|MISO|SCLK|I2C|SCL|SDA|CAN[HL_]?|PWM|ADC|DAC|GPIO|LED\d+|RELAY|KEY\d*|BTN|^P[A-K]\d{1,2}(?:_|$)|^P\d+_\d+)",
     re.IGNORECASE,
 )
+_LED_NET_RE = re.compile(
+    r"(?:^|[^A-Z0-9])(LED\d*|STATUS_LED|RUN_LED|ERR_LED|FAULT_LED|ALARM_LED|IND_LED)(?:[^A-Z0-9]|$)",
+    re.IGNORECASE,
+)
+_GPIO_TOKEN_RE = re.compile(r"\b(P\d+\.\d+|P[A-K]\d{1,2}|GPIO\d+|P\d+_\d+)\b", re.IGNORECASE)
 _CRYSTAL_RE = re.compile(r"(晶振|谐振器|XTAL|OSC|\d+(?:\.\d+)?\s*(?:MHZ|KHZ))", re.IGNORECASE)
 
 
@@ -1273,6 +1278,65 @@ def _extract_debug_topology(ir: BoardIR) -> DebugTopologyIR:
                 y=py,
             )
         )
+
+    # 2b. Also detect off-board / connector-routed LED drive channels directly on MCU pins!
+    # (e.g. main board routes `LED1 / LED2 / LED3` from MCU pins out through header `H6` to a front-panel LED board)
+    existing_led_nets = {l.drive_net.upper() for l in leds if l.drive_net}
+    existing_led_des = {l.led_designator.upper() for l in leds}
+    for mcu_des, mcu_info in sorted(mcu_by_des.items()):
+        mcu_comp = ir.components.get(mcu_des)
+        if not mcu_comp or not mcu_comp.pcb:
+            continue
+        for pnum, net_name in sorted(
+            mcu_comp.pcb.pad_nets.items(),
+            key=lambda kv: (int(kv[0]) if str(kv[0]).isdigit() else 9999, str(kv[0])),
+        ):
+            if not net_name or net_name in gnd_nets or net_name in power_nets:
+                continue
+            if not _LED_NET_RE.search(net_name):
+                continue
+            if net_name.upper() in existing_led_nets or net_name.upper() in existing_led_des:
+                continue
+            # Extract clean GPIO name from symbol pin name (e.g. `HALL_IN0/.../P0.11` -> `P0.11`)
+            raw_pname = mcu_comp.pin_names.get(pnum, "")
+            gm = _GPIO_TOKEN_RE.search(raw_pname)
+            gpio_name = gm.group(1).upper() if gm else (raw_pname or f"PIN{pnum}")
+
+            # Check if this LED net leaves the board via an external header/connector (H*/J*/CN*/P*) or resistor
+            ext_ref = None
+            ext_x, ext_y = mcu_comp.pcb.pad_coords.get(pnum, (mcu_comp.pcb.x, mcu_comp.pcb.y))
+            for peer_ref in ir.nets.get(net_name, []):
+                p_d, p_p = peer_ref.split(".", 1)
+                if p_d == mcu_des:
+                    continue
+                if p_d.upper().startswith(("H", "J", "CN", "P", "TP", "CON")):
+                    ext_ref = peer_ref
+                    pcomp = ir.components.get(p_d)
+                    if pcomp and pcomp.pcb:
+                        ext_x, ext_y = pcomp.pcb.pad_coords.get(p_p, (pcomp.pcb.x, pcomp.pcb.y))
+                    break
+
+            leds.append(
+                LedChainIR(
+                    led_designator=net_name,
+                    color=_infer_led_color(net_name.upper()),
+                    resistor_designator=f"外接引出 {ext_ref}" if ext_ref else "外接飞线",
+                    resistor_value=None,
+                    control_type="mcu_gpio",
+                    mcu_designator=mcu_des,
+                    mcu_pin_number=pnum,
+                    mcu_pin_name=gpio_name,
+                    drive_net=net_name,
+                    active_level="low",
+                    supply_net=None,
+                    x=ext_x,
+                    y=ext_y,
+                )
+            )
+            existing_led_nets.add(net_name.upper())
+            existing_led_des.add(net_name.upper())
+            if net_name not in mcu_info.controlled_leds:
+                mcu_info.controlled_leds.append(net_name)
 
     # 3. Build probeable TestPoints (explicit TP* + key power rails + GND reference + LEDs)
     added_keys: set[tuple[str, str]] = set()

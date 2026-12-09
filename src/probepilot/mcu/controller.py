@@ -963,6 +963,24 @@ def control_mcu_led(
             expected_animation=expected_anim,
         )
 
+    if fam != "esp32":
+        wire_cmd = f"SWD::GENERIC({(mcu_part or fam).upper()}) {pin_name} | mode={mode} freq={freq_hz:g}Hz active={active_level}"
+        return McuControlResult(
+            ok=True,
+            family=fam,
+            transport="replay_sync",
+            pin_name=pin_name,
+            mode=mode,
+            freq_hz=freq_hz,
+            active_level=active_level,
+            message=(
+                f"已识别外接/通用 MCU 引脚 {pin_name}（{mcu_part or fam.upper()}，{freq_hz:g}Hz 预期比对模式）。"
+                "可点击「🔌 读芯片」确认 SWD 握手；若需对该非 STM32 芯片做 SWD 寄存器直控，请告知数据手册中对应 GPIO 基址。"
+            ),
+            wire_command=wire_cmd,
+            expected_animation=expected_anim,
+        )
+
     # ESP32 UART / USB-JTAG path
     gpio_num = _parse_esp32_gpio(pin_name)
     wire_cmd = f"PP:LED:GPIO{gpio_num}:{mode.upper()}:{freq_hz:g}:{active_level.upper()}\n"
