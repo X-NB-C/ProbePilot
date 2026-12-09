@@ -34,7 +34,14 @@ from probepilot.hil.models import DmmReading
 from probepilot.hil.replay import list_replay_fixtures, load_replay_fixture
 from probepilot.hil.scpi_scope import capture_tektronix_metrics, list_scpi_scopes
 from probepilot.hil.ut61eplus import Ut61ePlusDevice, find_ut61e_hid_paths
-from probepilot.mcu.controller import control_mcu_led, probe_swd_target, scan_mcu_interfaces
+from probepilot.mcu.controller import (
+    control_mcu_led,
+    flash_firmware_via_swd,
+    get_live_swd_state,
+    monitor_live_gpio_pin,
+    probe_swd_target,
+    scan_mcu_interfaces,
+)
 from probepilot.planner.testplan import DebugTestPlan, generate_debug_plan
 
 
@@ -367,6 +374,10 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
             if path == "/api/hil/ut61e/poll":
                 res = state.poll_ut61e()
                 self._send_json({"ok": True, **res})
+                return
+
+            if path == "/api/mcu/state":
+                self._send_json({"ok": True, "state": get_live_swd_state()})
                 return
 
             if path == "/api/bridge/health":
@@ -757,6 +768,41 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     if not mcu_part and ir and ir.topology and ir.topology.mcus:
                         mcu_part = ir.topology.mcus[0].part
                     res = probe_swd_target(mcu_part=mcu_part)
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/mcu/monitor":
+                    with state.lock:
+                        ir = state.active_ir
+                    mcu_part = str(body.get("mcu_part") or "")
+                    if not mcu_part and ir and ir.topology and ir.topology.mcus:
+                        mcu_part = ir.topology.mcus[0].part
+                    res = monitor_live_gpio_pin(
+                        mcu_part=mcu_part,
+                        pin_name=str(body.get("pin_name") or "PE9"),
+                        active_level=str(body.get("active_level") or "low"),
+                        duration_sec=float(body.get("duration_sec") or 2.4),
+                    )
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/mcu/flash":
+                    with state.lock:
+                        ir = state.active_ir
+                    mcu_part = str(body.get("mcu_part") or "")
+                    if not mcu_part and ir and ir.topology and ir.topology.mcus:
+                        mcu_part = ir.topology.mcus[0].part
+                    fw_path = str(body.get("path") or body.get("archive") or "").strip()
+                    member = body.get("member") or None
+                    if not fw_path:
+                        self._send_json({"ok": False, "error": "请选择要烧录的 .hex / .bin 固件文件"}, status=400)
+                        return
+                    res = flash_firmware_via_swd(
+                        firmware_path=fw_path,
+                        archive_member=member,
+                        mcu_part=mcu_part,
+                        swd_freq_hz=int(body.get("swd_freq_hz") or 100_000),
+                    )
                     self._send_json(res, status=200 if res.get("ok") else 400)
                     return
 

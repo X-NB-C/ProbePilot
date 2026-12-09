@@ -135,6 +135,23 @@ def _scan_sibling_firmware_hints(root_dir: Path) -> dict[str, Any]:
         return hints
 
     seen_pins: set[str] = set()
+    # 1. Discover loose .hex / .bin firmware files in folder (skip .venv / build junk)
+    for fw_ext in ("*.hex", "*.bin"):
+        for f in sorted(root_dir.rglob(fw_ext)):
+            parts_low = [pt.lower() for pt in f.relative_to(root_dir).parts]
+            if any(skip in parts_low for skip in (".venv", "venv", "node_modules", "__pycache__")):
+                continue
+            if len(parts_low) <= 3 and len(hints["firmware_files"]) < 16:
+                hints["firmware_files"].append(
+                    {
+                        "path": str(f),
+                        "archive": None,
+                        "archive_name": f.parent.name + "/" + f.name if f.parent != root_dir else f.name,
+                        "member": None,
+                        "kind": f.suffix.lstrip(".").lower(),
+                    }
+                )
+
     zip_candidates: list[Path] = []
     for f in root_dir.rglob("*.zip"):
         if len(f.relative_to(root_dir).parts) <= 3:

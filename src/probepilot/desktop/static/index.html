@@ -829,11 +829,16 @@
         </div>
         <div class="row" style="margin-bottom:6px;">
           <select id="mcu-led-select" style="flex:1;padding:4px 6px;font-size:11px;" onchange="onMcuLedChange()"></select>
-          <button class="btn icon-only" onclick="probeSwdChip()" title="通过 SWD 烧录器实时读取芯片 ID 与内核状态">🔌 读芯片ID</button>
+          <button class="btn icon-only" onclick="probeSwdChip()" title="通过 SWD 读取芯片 ID 并探测片内是否已有固件">🔌 读芯片</button>
+          <button class="btn icon-only" onclick="monitorExistingFirmwarePin()" title="不暂停原程序，直接通过 SWD 实测当前引脚的真实闪烁频率">🔍 测原程序</button>
         </div>
         <div class="row" style="margin-bottom:6px;">
-          <button class="btn primary" style="flex:1;justify-content:center;" onclick="triggerMcuBlink('blink')">▶ 1Hz 闪烁</button>
+          <button class="btn primary" style="flex:1;justify-content:center;" onclick="triggerMcuBlink('blink')">▶ 1Hz 同步闪烁</button>
           <button class="btn" onclick="triggerMcuBlink('off')">⏹ 停止</button>
+        </div>
+        <div id="mcu-flash-row" class="row" style="display:none;margin-bottom:6px;">
+          <select id="mcu-fw-select" style="flex:1;padding:4px 6px;font-size:11px;"></select>
+          <button class="btn amber icon-only" id="btn-mcu-flash" onclick="flashSelectedFirmware()" title="通过 SWD (pyOCD) 一键烧录选中的 .hex 固件到开发板">⚡ 烧录HEX</button>
         </div>
         <div class="row">
           <button class="btn green icon-only" onclick="confirmVisualMatch()" title="实物与预期动画一致">✅ 一致</button>
@@ -2304,8 +2309,23 @@ function updateMcuPanelState() {
     badge.textContent = `${m.part || m.family.toUpperCase()} · ${l.mcu_pin_name}`; badge.className = 'tag pass';
     noMcuBar.style.display = 'none'; activeBody.style.display = 'block';
     document.getElementById('led-status-title').textContent = `${m.designator} → ${l.led_designator} (${l.mcu_pin_name})`;
-    document.getElementById('led-status-sub').textContent = `${l.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击启动 SWD 真机同步闪烁`;
+    document.getElementById('led-status-sub').textContent = `${l.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击「🔌 读芯片」可探测片内程序`;
     document.getElementById('mcu-wire-cmd').textContent = `READY: ${m.part || m.family.toUpperCase()} ${l.mcu_pin_name}`;
+
+    // Populate discovered .hex / .bin firmware files for one-click SWD flashing!
+    const fwList = (d.pcb_geometry && d.pcb_geometry.firmware_hints && d.pcb_geometry.firmware_hints.firmware_files) || [];
+    const fwRow = document.getElementById('mcu-flash-row');
+    const fwSel = document.getElementById('mcu-fw-select');
+    if (fwRow && fwSel) {
+      if (fwList.length) {
+        fwRow.style.display = 'flex';
+        fwSel.innerHTML = fwList.map((f, i) =>
+          `<option value="${i}">📦 ${f.archive_name}${f.member ? (' → ' + f.member.split('/').pop()) : ''}</option>`
+        ).join('');
+      } else {
+        fwRow.style.display = 'none';
+      }
+    }
   }
 }
 
@@ -2323,7 +2343,7 @@ function onMcuLedChange() {
   const cur = getSelectedMcuLed();
   if (!cur) return;
   document.getElementById('led-status-title').textContent = `${cur.mcu.designator} → ${cur.led.led_designator} (${cur.led.mcu_pin_name})`;
-  document.getElementById('led-status-sub').textContent = `${cur.led.active_level === 'low' ? '低电平亮' : '高电平亮'} · 点击启动 SWD 真机同步闪烁`;
+  document.getElementById('led-status-sub').textContent = `${cur.led.active_level === 'low' ? '低电平亮' : '高电平亮'} · 可直接 SWD 控灯或测原程序频率`;
   document.getElementById('mcu-wire-cmd').textContent = `READY: ${cur.mcu.part || cur.mcu.family.toUpperCase()} ${cur.led.mcu_pin_name}`;
 }
 
@@ -2331,19 +2351,73 @@ async function probeSwdChip() {
   const mcuPart = (appState.loaded && appState.loaded.summary.mcus && appState.loaded.summary.mcus[0])
     ? appState.loaded.summary.mcus[0].part : '';
   const wireEl = document.getElementById('mcu-wire-cmd');
-  if (wireEl) wireEl.textContent = '⏳ 正在通过 SWD 烧录器握手读芯片 ID...';
+  if (wireEl) wireEl.textContent = '⏳ 正在通过 SWD 握手读取芯片 ID 与片内 Flash 程序状态...';
   const res = await apiPost('/api/mcu/probe', { mcu_part: mcuPart });
   if (res.ok) {
-    const infoTxt = `✅ SWD在线: ${res.chip_detected} (${res.core}) | IDCODE=${res.dbgmcu_idcode} | 探头=${res.probe}`;
+    const fwTag = res.has_firmware ? '📦片内有程序' : '⚠️空片';
+    const infoTxt = `✅ ${res.chip_detected} (${res.core}) | ${res.firmware_summary}`;
     if (wireEl) wireEl.textContent = infoTxt;
-    document.getElementById('mcu-transport').textContent = 'SWD真机在线';
-    document.getElementById('mcu-transport').className = 'tag pass';
+    document.getElementById('mcu-transport').textContent = `SWD在线 · ${fwTag}`;
+    document.getElementById('mcu-transport').className = 'tag ' + (res.has_firmware ? 'pass' : 'cold');
     document.getElementById('dot-swd').className = 'dot ok';
     document.getElementById('txt-swd').textContent = 'SWD已连';
-    document.getElementById('led-status-sub').textContent = `${res.chip_detected} · ${res.core} 在线就绪`;
+    document.getElementById('led-status-sub').textContent = res.firmware_summary;
   } else {
     if (wireEl) wireEl.textContent = '❌ ' + (res.error || 'SWD 连接失败');
     alert(res.error || 'SWD 烧录器握手失败');
+  }
+}
+
+async function monitorExistingFirmwarePin() {
+  const cur = getSelectedMcuLed();
+  if (!cur) return;
+  stopBlink();
+  const wireEl = document.getElementById('mcu-wire-cmd');
+  if (wireEl) wireEl.textContent = `⏳ 正在实时采样片内原程序的 ${cur.led.mcu_pin_name} 电平波形 (2.4秒)...`;
+  const res = await apiPost('/api/mcu/monitor', {
+    mcu_part: cur.mcu.part || '',
+    pin_name: cur.led.mcu_pin_name,
+    active_level: cur.led.active_level || 'low',
+    duration_sec: 2.4,
+  });
+  if (res.ok) {
+    if (wireEl) wireEl.textContent = res.summary;
+    document.getElementById('led-status-title').textContent = res.measured_freq_hz > 0.05
+      ? `原程序实测: ${res.pin_name} @ ${res.measured_freq_hz}Hz` : `原程序实测: ${res.pin_name} 未翻转`;
+    document.getElementById('led-status-sub').textContent = res.summary;
+  } else {
+    if (wireEl) wireEl.textContent = '❌ ' + (res.error || '监测失败');
+  }
+}
+
+async function flashSelectedFirmware() {
+  if (!appState.loaded) return;
+  const fwList = (appState.loaded.pcb_geometry && appState.loaded.pcb_geometry.firmware_hints && appState.loaded.pcb_geometry.firmware_hints.firmware_files) || [];
+  const sel = document.getElementById('mcu-fw-select');
+  const fw = fwList[Number(sel ? sel.value : 0)];
+  if (!fw) return;
+  stopBlink();
+  const btn = document.getElementById('btn-mcu-flash');
+  const wireEl = document.getElementById('mcu-wire-cmd');
+  btn.disabled = true; btn.textContent = '⏳烧录中...';
+  if (wireEl) wireEl.textContent = `⏳ 正在通过 SWD 烧录 ${fw.archive_name}...`;
+  try {
+    const mcuPart = (appState.loaded.summary.mcus && appState.loaded.summary.mcus[0]) ? appState.loaded.summary.mcus[0].part : '';
+    const res = await apiPost('/api/mcu/flash', {
+      path: fw.path || fw.archive,
+      member: fw.member || null,
+      mcu_part: mcuPart,
+    });
+    if (res.ok) {
+      if (wireEl) wireEl.textContent = res.message;
+      document.getElementById('led-status-title').textContent = '✅ 固件烧录完成并已复位运行';
+      document.getElementById('led-status-sub').textContent = res.message;
+    } else {
+      if (wireEl) wireEl.textContent = '❌ ' + (res.error || '烧录失败');
+      alert(res.error || '烧录失败');
+    }
+  } finally {
+    btn.disabled = false; btn.textContent = '⚡ 烧录HEX';
   }
 }
 
@@ -2364,18 +2438,34 @@ async function triggerMcuBlink(mode) {
   if (!res.ok) { alert(res.error || '控灯被拦截'); return; }
   const r = res.result;
   const badge = document.getElementById('mcu-transport');
-  badge.textContent = r.transport === 'swd_live' ? '✅ 真机SWD直控' : r.transport;
+  badge.textContent = r.transport === 'swd_live' ? '✅ 真机SWD锁相' : r.transport;
   badge.className = 'tag ' + (r.transport === 'swd_live' ? 'pass' : 'cold');
   document.getElementById('mcu-wire-cmd').textContent = r.wire_command;
   const ledEl = document.getElementById('virtual-led');
   if (mode === 'blink') {
-    document.getElementById('led-status-title').textContent = `${r.pin_name} @ ${r.freq_hz}Hz ${r.transport === 'swd_live' ? '真机闪烁中' : '演示闪烁'}`;
+    document.getElementById('led-status-title').textContent = `${r.pin_name} @ ${r.freq_hz}Hz ${r.transport === 'swd_live' ? '硬件锁相同步中' : '演示闪烁'}`;
     document.getElementById('led-status-sub').textContent = r.message;
-    let on = true;
-    ledEl.className = 'virtual-led on ' + color;
-    appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, 500);
+    if (r.transport === 'swd_live') {
+      // Hardware-locked mirror: poll real GPIO IDR state every 90ms -> ZERO phase drift vs physical LED!
+      let syncBusy = false;
+      appState.blinkTimer = setInterval(async () => {
+        if (syncBusy) return;
+        syncBusy = true;
+        try {
+          const st = await apiGet('/api/mcu/state');
+          if (st.ok && st.state && st.state.running) {
+            ledEl.className = 'virtual-led' + (st.state.led_on ? (' on ' + color) : '');
+          }
+        } catch (_) {}
+        finally { syncBusy = false; }
+      }, 90);
+    } else {
+      let on = true;
+      ledEl.className = 'virtual-led on ' + color;
+      appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, 500);
+    }
   } else {
-    document.getElementById('led-status-title').textContent = '已停止（已释放 SWD 释放核运行）';
+    document.getElementById('led-status-title').textContent = '已停止（芯片已恢复自由运行）';
     document.getElementById('led-status-sub').textContent = r.message;
   }
 }

@@ -75,8 +75,9 @@ def _stm32_gpio_regs(mcu_part: str, port_letter: str) -> dict[str, int | str]:
             "base": base,
             "moder": base + 0x00,
             "otyper": base + 0x04,
-            "bsrr": base + 0x18,
+            "idr": base + 0x10,
             "odr": base + 0x14,
+            "bsrr": base + 0x18,
         }
     if series == "f4":
         base = 0x40020000 + idx * 0x400
@@ -87,8 +88,9 @@ def _stm32_gpio_regs(mcu_part: str, port_letter: str) -> dict[str, int | str]:
             "base": base,
             "moder": base + 0x00,
             "otyper": base + 0x04,
-            "bsrr": base + 0x18,
+            "idr": base + 0x10,
             "odr": base + 0x14,
+            "bsrr": base + 0x18,
         }
     # STM32F1xx default
     base = 0x40010800 + idx * 0x400
@@ -99,8 +101,9 @@ def _stm32_gpio_regs(mcu_part: str, port_letter: str) -> dict[str, int | str]:
         "base": base,
         "crl": base + 0x00,
         "crh": base + 0x04,
-        "bsrr": base + 0x10,
+        "idr": base + 0x08,
         "odr": base + 0x0C,
+        "bsrr": base + 0x10,
     }
 
 
@@ -184,7 +187,7 @@ def _decode_cortex_cpuid(cpuid: int) -> str:
 
 
 def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
-    """Connect briefly via pyOCD SWD, verify target is alive, and read CPUID + DBGMCU_IDCODE."""
+    """Connect briefly via pyOCD SWD, read CPUID + DBGMCU_IDCODE, and detect existing Flash firmware & run state."""
     try:
         from pyocd.core.helpers import ConnectHelper  # type: ignore
     except ImportError:
@@ -205,7 +208,6 @@ def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
             cpuid = target.read32(0xE000ED00)
             core_name = _decode_cortex_cpuid(cpuid)
             series = _stm32_series(mcu_part)
-            # Auto-detect H7 if Cortex-M7 core is found!
             if ((cpuid >> 4) & 0xFFF) == 0xC27:
                 series = "h7"
             dbgmcu = 0
@@ -222,6 +224,26 @@ def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
                 0x413: "STM32F405/F407",
                 0x431: "STM32F411",
             }.get(dev_id, mcu_part or f"DevID 0x{dev_id:03X}")
+
+            # Read Flash Vector Table at 0x08000000 to detect whether valid user firmware is already flashed!
+            flash_sp = 0xFFFFFFFF
+            flash_reset = 0xFFFFFFFF
+            core_state = "unknown"
+            try:
+                flash_sp = target.read32(0x08000000)
+                flash_reset = target.read32(0x08000004)
+                core_state = str(target.get_state()).split(".")[-1].lower()
+            except Exception:
+                pass
+            has_firmware = (
+                flash_sp not in (0xFFFFFFFF, 0x00000000)
+                and 0x08000000 <= (flash_reset & 0xFFFFFFFE) < 0x08400000
+            )
+            fw_summary = (
+                f"检测到片内已有程序（{core_state.upper()} · SP=0x{flash_sp:08X} · Reset=0x{flash_reset:08X}）"
+                if has_firmware
+                else "片内 Flash 为空片 (0xFFFFFFFF)，建议先烧录测试固件"
+            )
             return {
                 "ok": True,
                 "probe": str(session.probe.description),
@@ -231,9 +253,163 @@ def probe_swd_target(mcu_part: str = "") -> dict[str, Any]:
                 "dbgmcu_idcode": f"0x{dbgmcu:08X}",
                 "chip_detected": chip_hint,
                 "series": series,
+                "has_firmware": has_firmware,
+                "core_state": core_state,
+                "flash_sp": f"0x{flash_sp:08X}",
+                "flash_reset": f"0x{flash_reset:08X}",
+                "firmware_summary": fw_summary,
             }
     except Exception as exc:
         return {"ok": False, "error": f"SWD 握手失败（请检查板卡供电及 SWDIO/SWCLK/GND 接线）：{exc}"}
+
+
+def monitor_live_gpio_pin(
+    mcu_part: str,
+    pin_name: str,
+    active_level: str = "low",
+    duration_sec: float = 2.4,
+) -> dict[str, Any]:
+    """Non-invasively sample a live running MCU's GPIO IDR over SWD to measure existing firmware's real blink frequency!"""
+    try:
+        from pyocd.core.helpers import ConnectHelper  # type: ignore
+    except ImportError:
+        return {"ok": False, "error": "未安装 pyocd。"}
+
+    parsed = _parse_stm32_pin(pin_name)
+    if not parsed:
+        return {"ok": False, "error": f"无法识别 STM32 引脚名: {pin_name}"}
+    port_letter, bit = parsed
+    _LIVE_BLINKER.stop()
+    try:
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override="cortex_m",
+            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "error": "未检测到在线 SWD 烧录器。"}
+        with session:
+            target = session.target
+            cpuid = target.read32(0xE000ED00)
+            eff_part = mcu_part or ("STM32H743" if ((cpuid >> 4) & 0xFFF) == 0xC27 else "")
+            regs = _stm32_gpio_regs(eff_part, port_letter)
+            idr_addr = int(regs["idr"])
+            # Ensure target is running if previously halted
+            try:
+                if "HALTED" in str(target.get_state()).upper():
+                    target.resume()
+            except Exception:
+                pass
+
+            edges: list[float] = []
+            samples_on = 0
+            total_samples = 0
+            last_on: bool | None = None
+            t_start = time.perf_counter()
+            while (time.perf_counter() - t_start) < duration_sec:
+                now = time.perf_counter() - t_start
+                val = target.read32(idr_addr)
+                bit_hi = bool((val >> bit) & 1)
+                is_on = (not bit_hi) if active_level == "low" else bit_hi
+                total_samples += 1
+                if is_on:
+                    samples_on += 1
+                if last_on is not None and is_on != last_on:
+                    edges.append(now)
+                last_on = is_on
+                time.sleep(0.025)
+
+            measured_hz = 0.0
+            if len(edges) >= 2:
+                # 2 edges = 1 full cycle
+                span = edges[-1] - edges[0]
+                if span > 0.05:
+                    measured_hz = round(((len(edges) - 1) / 2.0) / span, 2)
+            duty_pct = round((samples_on / max(total_samples, 1)) * 100.0, 1)
+            if measured_hz > 0.05:
+                summary = f"✅ 片内运行程序正在驱动 {pin_name} 以 {measured_hz:.2f} Hz 自动闪烁（占空比 {duty_pct}%，共捕获 {len(edges)} 次跳变）"
+            elif duty_pct >= 95.0:
+                summary = f"💡 {pin_name} 当前处于【常亮】状态（未检测到翻转）"
+            else:
+                summary = f"⚫ {pin_name} 当前处于【常灭】状态（未检测到翻转）"
+            return {
+                "ok": True,
+                "pin_name": pin_name,
+                "idr_addr": f"0x{idr_addr:08X}",
+                "measured_freq_hz": measured_hz,
+                "duty_pct": duty_pct,
+                "edge_count": len(edges),
+                "summary": summary,
+            }
+    except Exception as exc:
+        return {"ok": False, "error": f"实时监测引脚失败：{exc}"}
+
+
+def flash_firmware_via_swd(
+    firmware_path: str | Path,
+    archive_member: str | None = None,
+    mcu_part: str = "",
+    swd_freq_hz: int = 100_000,
+) -> dict[str, Any]:
+    """Flash a `.hex` or `.bin` firmware (standalone file or inside a `.zip`) via pyOCD SWD."""
+    try:
+        from pyocd.core.helpers import ConnectHelper  # type: ignore
+        from pyocd.flash.file_programmer import FileProgrammer  # type: ignore
+    except ImportError:
+        return {"ok": False, "error": "未安装 pyocd，无法通过 SWD 烧录固件。"}
+
+    src = Path(firmware_path).resolve()
+    if not src.is_file():
+        return {"ok": False, "error": f"固件文件不存在: {src}"}
+
+    _LIVE_BLINKER.stop()
+
+    # Map MCU part to pyOCD target name
+    series = _stm32_series(mcu_part)
+    pyocd_target = "stm32h743xx" if series == "h7" else ("stm32f407xx" if series == "f4" else "stm32f103rc")
+
+    tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        if archive_member and zipfile.is_zipfile(src):
+            tmp_dir = tempfile.TemporaryDirectory()
+            ext = Path(archive_member).suffix or ".hex"
+            flash_file = Path(tmp_dir.name) / f"firmware{ext}"
+            with zipfile.ZipFile(src) as zf:
+                flash_file.write_bytes(zf.read(archive_member))
+        else:
+            # Copy to ASCII temp path so pyOCD never chokes on Chinese/space paths
+            tmp_dir = tempfile.TemporaryDirectory()
+            flash_file = Path(tmp_dir.name) / f"firmware{src.suffix.lower() or '.hex'}"
+            flash_file.write_bytes(src.read_bytes())
+
+        t0 = time.perf_counter()
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override=pyocd_target,
+            options={"frequency": swd_freq_hz, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "error": "未检测到在线 CMSIS-DAP / WCH-Link / ST-Link 烧录器。"}
+        with session:
+            target = session.target
+            target.halt()
+            FileProgrammer(session).program(str(flash_file))
+            target.reset_and_halt()
+            target.resume()
+            elapsed = round(time.perf_counter() - t0, 2)
+            return {
+                "ok": True,
+                "target": pyocd_target,
+                "probe": str(session.probe.description),
+                "firmware": archive_member or src.name,
+                "elapsed_sec": elapsed,
+                "message": f"✅ 烧录成功！（{archive_member or src.name} -> {pyocd_target}，耗时 {elapsed}s，芯片已复位运行）",
+            }
+    except Exception as exc:
+        return {"ok": False, "error": f"SWD 烧录失败（{pyocd_target}）：{exc}"}
+    finally:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
 
 
 class _LiveSwdBlinker:
@@ -353,17 +529,47 @@ class _LiveSwdBlinker:
                     "off_mask": off_mask,
                 }
 
-            # Live continuous 1Hz blink loop in background thread
+            # Live continuous hardware-locked blink loop with monotonic deadline compensation (ZERO drift!)
             half_period = 0.5 / max(freq_hz, 0.2)
             stop_evt = threading.Event()
+            idr_addr = int(regs["idr"])
+
+            with self._lock:
+                self._active_info = {
+                    "running": True,
+                    "pin": f"P{port_letter}{bit}",
+                    "freq_hz": freq_hz,
+                    "led_on": True,
+                    "toggle_count": 0,
+                    "probe": str(session.probe.description),
+                    "core": core_name,
+                }
 
             def _blink_worker() -> None:
                 led_on = True
+                next_edge = time.perf_counter()
+                count = 0
                 try:
                     while not stop_evt.is_set():
                         target.write32(bsrr_addr, on_mask if led_on else off_mask)
+                        # Read back real hardware IDR bit so UI mirrors actual physical pin voltage!
+                        try:
+                            idr_val = target.read32(idr_addr)
+                            bit_hi = bool((idr_val >> bit) & 1)
+                            actual_on = (not bit_hi) if active_level == "low" else bit_hi
+                        except Exception:
+                            actual_on = led_on
+                        count += 1
+                        with self._lock:
+                            self._active_info["led_on"] = actual_on
+                            self._active_info["toggle_count"] = count
                         led_on = not led_on
-                        stop_evt.wait(half_period)
+                        next_edge += half_period
+                        wait_s = next_edge - time.perf_counter()
+                        if wait_s > 0:
+                            stop_evt.wait(wait_s)
+                        else:
+                            next_edge = time.perf_counter()
                     try:
                         target.write32(bsrr_addr, off_mask)
                         target.resume()
@@ -372,6 +578,9 @@ class _LiveSwdBlinker:
                 except Exception:
                     pass
                 finally:
+                    with self._lock:
+                        self._active_info["running"] = False
+                        self._active_info["led_on"] = False
                     try:
                         session.close()
                     except Exception:
@@ -381,7 +590,6 @@ class _LiveSwdBlinker:
             with self._lock:
                 self._stop_evt = stop_evt
                 self._thread = t
-                self._active_info = {"pin": f"P{port_letter}{bit}", "freq_hz": freq_hz}
             t.start()
             return {
                 "ok": True,
@@ -399,8 +607,17 @@ class _LiveSwdBlinker:
                 pass
             return {"ok": False, "reason": str(exc)}
 
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._active_info)
+
 
 _LIVE_BLINKER = _LiveSwdBlinker()
+
+
+def get_live_swd_state() -> dict[str, Any]:
+    """Return real-time physical LED state read back from STM32 GPIO IDR during active SWD blink."""
+    return _LIVE_BLINKER.get_state()
 
 
 def stop_live_swd_blink() -> None:
