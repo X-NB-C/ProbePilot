@@ -8,7 +8,8 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterator
+import threading
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,12 +77,37 @@ class LlmProviderClient:
         env_url = os.environ.get(self.spec.base_url_env) if self.spec.base_url_env else None
         self.base_url = (base_url or env_url or self.spec.default_base_url).rstrip("/")
         self.timeout_sec = timeout_sec
+        self.last_usage: dict[str, int] = {}
 
     def chat_text(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
         """Send a multi-turn conversation and return clean assistant text."""
         if not self.api_key and self.vendor_id != "ollama":
             raise RuntimeError(f"未配置 {self.spec.display_name} API Key（环境变量 {self.spec.api_key_env} 或本地配置）。")
         return self._dispatch_messages(system_prompt, messages)
+
+    def chat_stream(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        cancel_event: threading.Event | None = None,
+        enable_thinking: bool = True,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream reasoning + content chunks + prompt cache usage metrics in real time."""
+        if not self.api_key and self.vendor_id != "ollama":
+            raise RuntimeError(f"未配置 {self.spec.display_name} API Key（环境变量 {self.spec.api_key_env} 或本地配置）。")
+        if self.spec.protocol == "openai_compat":
+            yield from self._stream_openai_compat(
+                system_prompt, messages, cancel_event=cancel_event, enable_thinking=enable_thinking
+            )
+            return
+        # Fallback for Gemini / Anthropic non-SSE adapters: single-shot emit
+        text = self._dispatch_messages(system_prompt, messages)
+        if cancel_event and cancel_event.is_set():
+            return
+        if text:
+            yield {"type": "content", "delta": text}
+        if self.last_usage:
+            yield {"type": "usage", "usage": dict(self.last_usage)}
 
     def ping(self) -> dict[str, Any]:
         """Verify live API connectivity and measure round-trip latency."""
@@ -146,8 +172,110 @@ class LlmProviderClient:
             body["temperature"] = 0.2
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         resp = _http_post_json(url, body, headers, self.timeout_sec)
+        self.last_usage = _normalize_usage(resp.get("usage"))
         msg = resp["choices"][0]["message"]
         return str(msg.get("content") or msg.get("reasoning_content") or "")
+
+    def _stream_openai_compat(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        cancel_event: threading.Event | None = None,
+        enable_thinking: bool = True,
+    ) -> Iterator[dict[str, Any]]:
+        url = f"{self.base_url}/chat/completions"
+        full_msgs = [{"role": "system", "content": system_prompt}, *messages]
+        low_model = self.model.lower()
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": full_msgs,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if "reasoner" not in low_model and "v4-pro" not in low_model:
+            body["temperature"] = 0.2
+        if enable_thinking and self.vendor_id == "deepseek" and "flash" not in low_model and "chat" in low_model:
+            body["thinking"] = {"type": "enabled"}
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {self.api_key}",
+        }
+
+        def _open_stream(payload: dict[str, Any]):
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            return urllib.request.urlopen(req, timeout=self.timeout_sec)
+
+        try:
+            resp = _open_stream(body)
+        except urllib.error.HTTPError as exc:
+            err_text = exc.read().decode("utf-8", errors="replace")[:300]
+            if exc.code == 400 and ("stream_options" in err_text or "thinking" in err_text):
+                body.pop("stream_options", None)
+                body.pop("thinking", None)
+                resp = _open_stream(body)
+            else:
+                raise RuntimeError(f"HTTP {exc.code} 流式调用失败: {err_text}") from exc
+
+        in_think_tag = False
+        try:
+            with resp:
+                for raw_line in resp:
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload_str = line[5:].strip()
+                    if payload_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload_str)
+                    except json.JSONDecodeError:
+                        continue
+                    usage_raw = chunk.get("usage")
+                    if isinstance(usage_raw, dict):
+                        norm = _normalize_usage(usage_raw)
+                        if norm:
+                            self.last_usage = norm
+                            yield {"type": "usage", "usage": norm}
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    r_chunk = delta.get("reasoning_content")
+                    if r_chunk:
+                        yield {"type": "reasoning", "delta": str(r_chunk)}
+                    c_chunk = delta.get("content")
+                    if c_chunk:
+                        text = str(c_chunk)
+                        # Also split inline <think>...</think> tags if emitted inside content
+                        while text:
+                            if not in_think_tag:
+                                idx = text.find("<think>")
+                                if idx == -1:
+                                    yield {"type": "content", "delta": text}
+                                    text = ""
+                                else:
+                                    if idx > 0:
+                                        yield {"type": "content", "delta": text[:idx]}
+                                    in_think_tag = True
+                                    text = text[idx + 7 :]
+                            else:
+                                idx = text.find("</think>")
+                                if idx == -1:
+                                    yield {"type": "reasoning", "delta": text}
+                                    text = ""
+                                else:
+                                    if idx > 0:
+                                        yield {"type": "reasoning", "delta": text[:idx]}
+                                    in_think_tag = False
+                                    text = text[idx + 8 :]
+        except OSError:
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            raise
 
     def _call_gemini(self, system_prompt: str, messages: list[dict[str, str]]) -> str:
         url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
@@ -179,6 +307,28 @@ class LlmProviderClient:
         }
         resp = _http_post_json(url, body, headers, self.timeout_sec)
         return str(resp["content"][0]["text"])
+
+
+def _normalize_usage(raw: Any) -> dict[str, int]:
+    """Normalize token & prompt-cache hit statistics across DeepSeek/OpenAI/Qwen/Anthropic."""
+    if not isinstance(raw, dict):
+        return {}
+    prompt_tok = int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0)
+    comp_tok = int(raw.get("completion_tokens") or raw.get("output_tokens") or 0)
+    hit_tok = int(raw.get("prompt_cache_hit_tokens") or raw.get("cache_read_input_tokens") or 0)
+    if hit_tok == 0 and isinstance(raw.get("prompt_tokens_details"), dict):
+        hit_tok = int(raw["prompt_tokens_details"].get("cached_tokens") or 0)
+    miss_tok = int(raw.get("prompt_cache_miss_tokens") or max(prompt_tok - hit_tok, 0))
+    total_tok = int(raw.get("total_tokens") or (prompt_tok + comp_tok))
+    if prompt_tok == 0 and comp_tok == 0 and total_tok == 0:
+        return {}
+    return {
+        "prompt_tokens": prompt_tok,
+        "completion_tokens": comp_tok,
+        "total_tokens": total_tok,
+        "cache_hit_tokens": hit_tok,
+        "cache_miss_tokens": miss_tok,
+    }
 
 
 def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:

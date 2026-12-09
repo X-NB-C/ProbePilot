@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from probepilot.agent.hardware_tools import (
     HARDWARE_TOOLS_SPEC_TEXT,
@@ -261,6 +262,300 @@ def _try_offline_hardware_intent(question: str, tool_ctx: HardwareToolContext | 
     return executed
 
 
+def _build_cache_friendly_messages(
+    ir: BoardIR,
+    question: str,
+    history: list[dict[str, str]] | None,
+    active_step: dict[str, Any] | None,
+    latest_dmm: dict[str, Any] | None,
+) -> tuple[list[dict[str, str]], str]:
+    """Separate immutable static board JSON prefix from dynamic live step/DMM state for 80-95% KV cache hits."""
+    static_ctx = build_compact_board_context(ir, active_step=None, latest_dmm=None)
+    static_prefix = "【当前真实电路板静态结构 JSON】\n" + json.dumps(
+        static_ctx, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    msgs: list[dict[str, str]] = [
+        {"role": "user", "content": static_prefix},
+        {"role": "assistant", "content": "已缓存电路板静态网表与器件结构，请继续。"},
+    ]
+    # Preserve up to 24 messages (12 full Q&A turns) strictly append-only so KV prefix cache stays warm!
+    for turn in (history or [])[-24:]:
+        role = "assistant" if turn.get("role") == "assistant" else "user"
+        content = str(turn.get("content") or "").strip()
+        if content:
+            msgs.append({"role": role, "content": content})
+
+    live_bits: list[str] = []
+    if active_step:
+        red = active_step.get("red_probe") or {}
+        live_bits.append(
+            f"当前步骤={active_step.get('step_id', '')}:{active_step.get('title', '')} "
+            f"网络={active_step.get('net_name', '')} 红笔={red.get('designator', '')}.{red.get('pad', '')}"
+        )
+    if latest_dmm:
+        live_bits.append(
+            f"万用表={latest_dmm.get('mode', '')} {latest_dmm.get('display_raw', '')} {latest_dmm.get('unit', '')}"
+        )
+    user_turn = question if not live_bits else f"{question}\n[实时台面: {' | '.join(live_bits)}]"
+    msgs.append({"role": "user", "content": user_turn})
+    return msgs, user_turn
+
+
+def _merge_usage(acc: dict[str, int], u: dict[str, int]) -> None:
+    if not u:
+        return
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens", "cache_hit_tokens", "cache_miss_tokens"):
+        acc[k] = acc.get(k, 0) + int(u.get(k, 0))
+
+
+def _finalize_usage(acc: dict[str, int]) -> dict[str, Any]:
+    pt = acc.get("prompt_tokens", 0)
+    hit = acc.get("cache_hit_tokens", 0)
+    pct = round((hit / pt) * 100.0, 1) if pt > 0 else 0.0
+    return {
+        "prompt_tokens": pt,
+        "completion_tokens": acc.get("completion_tokens", 0),
+        "total_tokens": acc.get("total_tokens", 0),
+        "cache_hit_tokens": hit,
+        "cache_miss_tokens": acc.get("cache_miss_tokens", max(pt - hit, 0)),
+        "cache_hit_pct": pct,
+    }
+
+
+class _ToolTagStreamFilter:
+    """Suppress `<tool_call>...</tool_call>` blocks from visible live stream while forwarding prose immediately."""
+
+    _OPEN = "<tool_call>"
+    _CLOSE = "</tool_call>"
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._in_tag = False
+
+    def feed(self, chunk: str) -> str:
+        self._buf += chunk
+        out: list[str] = []
+        while self._buf:
+            if self._in_tag:
+                end_idx = self._buf.lower().find(self._CLOSE)
+                if end_idx == -1:
+                    if len(self._buf) > 20:
+                        self._buf = self._buf[-20:]
+                    break
+                self._buf = self._buf[end_idx + len(self._CLOSE) :]
+                self._in_tag = False
+            else:
+                low = self._buf.lower()
+                idx = low.find(self._OPEN)
+                if idx != -1:
+                    if idx > 0:
+                        out.append(self._buf[:idx])
+                    self._buf = self._buf[idx + len(self._OPEN) :]
+                    self._in_tag = True
+                else:
+                    # Keep possible partial `<tool_call>` prefix at tail
+                    keep = 0
+                    max_k = min(len(self._OPEN) - 1, len(self._buf))
+                    for k in range(max_k, 0, -1):
+                        if low.endswith(self._OPEN[:k]):
+                            keep = k
+                            break
+                    if keep > 0:
+                        if len(self._buf) > keep:
+                            out.append(self._buf[:-keep])
+                        self._buf = self._buf[-keep:]
+                    else:
+                        out.append(self._buf)
+                        self._buf = ""
+                    break
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._in_tag:
+            self._buf = ""
+            return ""
+        rem = self._buf
+        self._buf = ""
+        return rem
+
+
+def stream_hardware_copilot(
+    ir: BoardIR,
+    question: str,
+    history: list[dict[str, str]] | None = None,
+    active_step: dict[str, Any] | None = None,
+    latest_dmm: dict[str, Any] | None = None,
+    vendor_id: str | None = None,
+    workspace_root: Path | None = None,
+    tool_ctx: HardwareToolContext | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Real-time SSE event generator: reasoning + streaming content + hardware tool calls + KV cache stats."""
+    t0 = time.perf_counter()
+    vid, api_key, model, base_url = resolve_vendor_credentials(vendor_id, workspace_root)
+    eff_tool_ctx = tool_ctx or HardwareToolContext(ir=ir)
+
+    if vid == "offline" or (not api_key and vid != "ollama"):
+        res = ask_hardware_copilot(
+            ir=ir,
+            question=question,
+            history=history,
+            active_step=active_step,
+            latest_dmm=latest_dmm,
+            vendor_id=vendor_id,
+            workspace_root=workspace_root,
+            tool_ctx=eff_tool_ctx,
+        )
+        for tc in res.get("tool_calls") or []:
+            yield {"type": "tool_result", "tool": tc}
+        for act in res.get("ui_actions") or []:
+            yield {"type": "ui_action", "action": act}
+        yield {"type": "content", "delta": res.get("reply") or ""}
+        yield {
+            "type": "done",
+            "ok": True,
+            "reply": res.get("reply") or "",
+            "reasoning": "",
+            "stored_user_content": question,
+            "stored_assistant_content": res.get("reply") or "",
+            "locate_targets": res.get("locate_targets") or [],
+            "tool_calls": res.get("tool_calls") or [],
+            "ui_actions": res.get("ui_actions") or [],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cache_hit_tokens": 0, "cache_miss_tokens": 0, "cache_hit_pct": 0.0},
+            "engine": res.get("engine") or "offline_local",
+            "model": res.get("model") or "deterministic",
+            "latency_ms": res.get("latency_ms") or 2,
+            "stopped": False,
+        }
+        return
+
+    client = LlmProviderClient(vendor_id=vid, api_key=api_key, model=model, base_url=base_url, timeout_sec=90.0)
+    msgs, stored_user_turn = _build_cache_friendly_messages(ir, question, history, active_step, latest_dmm)
+
+    executed_tools: list[dict[str, Any]] = []
+    usage_acc: dict[str, int] = {}
+    all_reasoning_parts: list[str] = []
+    visible_reply_parts: list[str] = []
+    stopped = False
+    max_rounds = 4
+
+    for round_idx in range(max_rounds):
+        if cancel_event is not None and cancel_event.is_set():
+            stopped = True
+            break
+
+        if round_idx > 0 and all_reasoning_parts:
+            sep = f"\n\n--- 第 {round_idx + 1} 轮思考（基于真实硬件回执）---\n"
+            all_reasoning_parts.append(sep)
+            yield {"type": "reasoning", "delta": sep}
+
+        raw_round_chunks: list[str] = []
+        tag_filter = _ToolTagStreamFilter()
+        round_usage: dict[str, int] = {}
+
+        for ev in client.chat_stream(_COPILOT_SYSTEM_PROMPT, msgs, cancel_event=cancel_event):
+            if cancel_event is not None and cancel_event.is_set():
+                stopped = True
+                break
+            etype = ev.get("type")
+            if etype == "reasoning":
+                delta = str(ev.get("delta") or "")
+                if delta:
+                    all_reasoning_parts.append(delta)
+                    yield {"type": "reasoning", "delta": delta}
+            elif etype == "content":
+                delta = str(ev.get("delta") or "")
+                if delta:
+                    raw_round_chunks.append(delta)
+                    vis = tag_filter.feed(delta)
+                    if vis:
+                        visible_reply_parts.append(vis)
+                        yield {"type": "content", "delta": vis}
+            elif etype == "usage":
+                round_usage = ev.get("usage") or {}
+
+        rem = tag_filter.flush()
+        if rem:
+            visible_reply_parts.append(rem)
+            yield {"type": "content", "delta": rem}
+        _merge_usage(usage_acc, round_usage)
+        if round_usage:
+            yield {"type": "usage", "usage": _finalize_usage(usage_acc)}
+
+        if stopped:
+            break
+
+        raw_reply = "".join(raw_round_chunks)
+        calls = _extract_tool_calls(raw_reply)
+        if not calls:
+            break
+
+        tool_result_blocks: list[str] = []
+        for tool_name, tool_args in calls[:4]:
+            if cancel_event is not None and cancel_event.is_set():
+                stopped = True
+                break
+            yield {"type": "tool_start", "name": tool_name, "arguments": tool_args}
+            res = execute_hardware_tool(tool_name, tool_args, eff_tool_ctx)
+            executed_tools.append(res)
+            tc_pub = {"name": res["name"], "arguments": res["arguments"], "ok": res["ok"], "summary": res["summary"]}
+            yield {"type": "tool_result", "tool": tc_pub}
+            if res.get("ui_sync"):
+                yield {"type": "ui_action", "action": res["ui_sync"]}
+            compact_res = {"ok": res["ok"], "summary": res["summary"], "result": res["result"]}
+            tool_result_blocks.append(
+                f"<tool_result name=\"{tool_name}\">\n{json.dumps(compact_res, ensure_ascii=False)}\n</tool_result>"
+            )
+
+        if stopped:
+            break
+
+        msgs.append({"role": "assistant", "content": raw_reply})
+        msgs.append(
+            {
+                "role": "user",
+                "content": (
+                    "\n".join(tool_result_blocks)
+                    + "\n以上是真实硬件执行返回结果。如果还需要继续执行下一步工具可再输出 `<tool_call>`；"
+                    "如果已经完成用户要求，请直接用精炼中文汇总结果，不要重复调用同一工具。"
+                ),
+            }
+        )
+
+    final_reply = "".join(visible_reply_parts).strip()
+    if not final_reply and executed_tools and not stopped:
+        final_reply = "\n".join(
+            f"{'✅' if t['ok'] else '❌'} `{t['name']}`：{t['summary']}" for t in executed_tools
+        )
+        yield {"type": "content", "delta": final_reply}
+
+    # Include compact tool summary in stored assistant history so multi-turn memory remembers executed hardware actions
+    tool_mem = ""
+    if executed_tools:
+        tool_mem = "[已执行硬件工具: " + "; ".join(f"{t['name']}->{t['summary']}" for t in executed_tools) + "]\n"
+    stored_asst = (tool_mem + final_reply).strip()
+    ms = int((time.perf_counter() - t0) * 1000)
+    yield {
+        "type": "done",
+        "ok": True,
+        "reply": final_reply,
+        "reasoning": "".join(all_reasoning_parts).strip(),
+        "stored_user_content": stored_user_turn,
+        "stored_assistant_content": stored_asst,
+        "locate_targets": extract_locate_targets(final_reply, ir),
+        "tool_calls": [
+            {"name": t["name"], "arguments": t["arguments"], "ok": t["ok"], "summary": t["summary"]}
+            for t in executed_tools
+        ],
+        "ui_actions": [t["ui_sync"] for t in executed_tools if t.get("ui_sync")],
+        "usage": _finalize_usage(usage_acc),
+        "engine": f"llm:{vid}",
+        "model": client.model,
+        "latency_ms": ms,
+        "stopped": stopped,
+    }
+
+
 def ask_hardware_copilot(
     ir: BoardIR,
     question: str,
@@ -293,6 +588,7 @@ def ask_hardware_copilot(
                     for t in executed
                 ],
                 "ui_actions": [t["ui_sync"] for t in executed if t.get("ui_sync")],
+                "usage": _finalize_usage({}),
                 "engine": "offline_agent",
                 "model": "deterministic",
                 "latency_ms": 5,
@@ -324,6 +620,7 @@ def ask_hardware_copilot(
             "locate_targets": extract_locate_targets(reply, ir),
             "tool_calls": [],
             "ui_actions": [],
+            "usage": _finalize_usage({}),
             "engine": "offline_local",
             "model": "deterministic",
             "latency_ms": 2,
@@ -331,25 +628,16 @@ def ask_hardware_copilot(
 
     t0 = time.perf_counter()
     client = LlmProviderClient(vendor_id=vid, api_key=api_key, model=model, base_url=base_url, timeout_sec=60.0)
-    ctx_block = "【当前真实电路板与仪表上下文 JSON】\n" + json.dumps(ctx, ensure_ascii=False)
-
-    msgs: list[dict[str, str]] = [
-        {"role": "user", "content": ctx_block},
-        {"role": "assistant", "content": "已读取电路板真实器件、引脚网表与硬件工具列表，随时可直接控制板卡并回答问题。"},
-    ]
-    for turn in (history or [])[-6:]:
-        role = "assistant" if turn.get("role") == "assistant" else "user"
-        content = str(turn.get("content") or "").strip()
-        if content:
-            msgs.append({"role": role, "content": content})
-    msgs.append({"role": "user", "content": question})
+    msgs, _ = _build_cache_friendly_messages(ir, question, history, active_step, latest_dmm)
 
     executed_tools: list[dict[str, Any]] = []
+    usage_acc: dict[str, int] = {}
     final_reply = ""
     max_rounds = 4
 
     for _round in range(max_rounds):
         raw_reply = client.chat_text(_COPILOT_SYSTEM_PROMPT, msgs)
+        _merge_usage(usage_acc, client.last_usage)
         calls = _extract_tool_calls(raw_reply)
         if not calls:
             final_reply = raw_reply.strip()
@@ -397,6 +685,7 @@ def ask_hardware_copilot(
             for t in executed_tools
         ],
         "ui_actions": [t["ui_sync"] for t in executed_tools if t.get("ui_sync")],
+        "usage": _finalize_usage(usage_acc),
         "engine": f"llm:{vid}",
         "model": client.model,
         "latency_ms": ms,

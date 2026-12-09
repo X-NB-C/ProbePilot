@@ -426,6 +426,28 @@ class TestProbePilotCore(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["engine"], "offline_agent")
         self.assertTrue(any(t["name"] == "read_multimeter" for t in res["tool_calls"]))
+
+        # Static prefix KV-cache invariance across changing active_step / live DMM readings
+        from probepilot.agent.copilot import _ToolTagStreamFilter, _build_cache_friendly_messages
+        from probepilot.agent.providers import _normalize_usage
+
+        m1, _ = _build_cache_friendly_messages(
+            ir, "Q1", [], {"step_id": "STEP_01", "title": "A"}, {"mode": "DCV", "display_raw": "3.30", "unit": "V"}
+        )
+        m2, _ = _build_cache_friendly_messages(
+            ir, "Q2", [{"role": "user", "content": "Q1"}], {"step_id": "STEP_05", "title": "B"}, {"mode": "DCV", "display_raw": "5.01", "unit": "V"}
+        )
+        self.assertEqual(m1[0]["content"], m2[0]["content"])
+        self.assertEqual(m1[1]["content"], m2[1]["content"])
+
+        # Stream tag filter must hide `<tool_call>...</tool_call>` split across chunks while forwarding prose
+        flt = _ToolTagStreamFilter()
+        vis = flt.feed("先查芯片<tool_") + flt.feed('call>{"name":"probe_swd_chip"}</tool_') + flt.feed("call>完成") + flt.flush()
+        self.assertEqual(vis, "先查芯片完成")
+
+        norm = _normalize_usage({"prompt_tokens": 2000, "completion_tokens": 100, "prompt_cache_hit_tokens": 1800})
+        self.assertEqual(norm["cache_hit_tokens"], 1800)
+        self.assertEqual(norm["cache_miss_tokens"], 200)
         stop_live_swd_blink()
 
 

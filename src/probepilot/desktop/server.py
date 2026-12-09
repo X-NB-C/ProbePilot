@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from probepilot import __version__
-from probepilot.agent.copilot import ask_hardware_copilot, generate_ai_enhanced_plan
+from probepilot.agent.copilot import ask_hardware_copilot, generate_ai_enhanced_plan, stream_hardware_copilot
 from probepilot.agent.diagnoser import diagnose_hardware_issue
 from probepilot.agent.hardware_tools import HardwareToolContext
 from probepilot.agent.keystore import get_public_llm_status, resolve_vendor_credentials, save_vendor_config
@@ -389,11 +389,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 except Exception:
                     pass
+                self.close_connection = True
                 self.send_response(200)
                 self._add_cors_headers()
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("Connection", "keep-alive")
+                self.send_header("Connection", "close")
                 self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
                 seq = -1
@@ -922,7 +923,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                     self._send_json(ping_res)
                     return
 
-                if path == "/api/ai/chat":
+                if path in ("/api/ai/chat", "/api/ai/chat/stream"):
                     with state.lock:
                         ir = state.active_ir
                     if ir is None:
@@ -949,6 +950,47 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         highlight_eda_fn=_ai_highlight_eda,
                         serial_port=str(body.get("serial_port") or "") or None,
                     )
+
+                    if path == "/api/ai/chat/stream":
+                        try:
+                            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        except Exception:
+                            pass
+                        self.close_connection = True
+                        self.send_response(200)
+                        self._add_cors_headers()
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache, no-store")
+                        self.send_header("Connection", "close")
+                        self.send_header("X-Accel-Buffering", "no")
+                        self.end_headers()
+                        cancel_evt = threading.Event()
+                        try:
+                            for ev in stream_hardware_copilot(
+                                ir=ir,
+                                question=question,
+                                history=list(body.get("history") or []),
+                                active_step=body.get("active_step") or None,
+                                latest_dmm=state.latest_dmm_reading,
+                                vendor_id=body.get("vendor_id") or None,
+                                workspace_root=root,
+                                tool_ctx=tool_ctx,
+                                cancel_event=cancel_evt,
+                            ):
+                                line = f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                                self.wfile.write(line)
+                                self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            cancel_evt.set()
+                        except Exception as exc:
+                            try:
+                                err_ev = {"type": "error", "error": str(exc)}
+                                self.wfile.write(f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n".encode("utf-8"))
+                                self.wfile.flush()
+                            except OSError:
+                                pass
+                        return
+
                     res = ask_hardware_copilot(
                         ir=ir,
                         question=question,

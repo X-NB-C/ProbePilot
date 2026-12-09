@@ -411,7 +411,34 @@
   .tool-trace-item.err {
     background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.4); color: #fecaca;
   }
+  .tool-trace-item.running {
+    background: rgba(56,189,248,.12); border-color: rgba(56,189,248,.45); color: #bae6fd;
+  }
   .tool-trace-name { font-weight: 700; color: #38bdf8; flex-shrink: 0; }
+  .think-box {
+    margin-bottom: 8px; border-radius: 7px; border: 1px solid rgba(148,163,184,.25);
+    background: rgba(15,23,42,.72); overflow: hidden;
+  }
+  .think-box summary {
+    cursor: pointer; padding: 5px 9px; font-size: 11px; color: #94a3b8;
+    user-select: none; list-style: none; display: flex; align-items: center; gap: 6px;
+  }
+  .think-box summary::-webkit-details-marker { display: none; }
+  .think-body {
+    padding: 6px 10px 8px; font-size: 11px; line-height: 1.5; color: #94a3b8;
+    border-top: 1px solid rgba(148,163,184,.16); white-space: pre-wrap;
+    max-height: 180px; overflow-y: auto; font-family: Consolas, "Microsoft YaHei", monospace;
+  }
+  .cache-badge {
+    display: inline-block; padding: 1px 6px; border-radius: 4px; margin-left: 6px;
+    background: rgba(34,197,94,.16); border: 1px solid rgba(34,197,94,.4);
+    color: #86efac; font-weight: 700;
+  }
+  .stream-cursor {
+    display: inline-block; width: 7px; height: 13px; background: #38bdf8;
+    margin-left: 2px; vertical-align: -2px; animation: blinkCur 0.8s steps(2) infinite;
+  }
+  @keyframes blinkCur { 0% { opacity: 1; } 100% { opacity: 0; } }
 
   .page-scroll { flex: 1; overflow-y: auto; padding: 16px 20px; width: 100%; }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
@@ -961,6 +988,7 @@
     <div class="row">
       <strong style="font-size:13px;">💬 AI 硬件副驾</strong>
       <span id="copilot-engine-badge" class="tag">离线规则</span>
+      <span id="copilot-ctx-badge" class="tag cold" title="当前多轮对话上下文轮数（静态板卡前缀已锁死用于命中 KV 缓存省钱）">上下文 0 轮</span>
     </div>
     <div class="row">
       <button class="btn icon-only" onclick="clearCopilotChat()" title="清空对话">🗑</button>
@@ -986,8 +1014,9 @@
     </div>
   </div>
   <div class="ai-float-foot">
-    <input id="chat-input" style="flex:1;" placeholder="问我关于这块板的任何问题（回车发送）..." onkeydown="if(event.key==='Enter') sendCopilotMessage()" />
+    <input id="chat-input" style="flex:1;" placeholder="问我关于这块板的任何问题（回车发送，支持多轮上下文 & 硬件控灯）..." onkeydown="if(event.key==='Enter') sendCopilotMessage()" />
     <button class="btn primary" id="btn-chat-send" onclick="sendCopilotMessage()">发送</button>
+    <button class="btn red" id="btn-chat-stop" style="display:none;" onclick="stopCopilotStream()" title="立即中止生成与硬件调用，节省 Token">⏹ 停止</button>
   </div>
 </div>
 
@@ -1043,6 +1072,7 @@ const appState = {
   latestDmmText: '',
   latestDmmDanger: false,
   chatHistory: [],
+  chatAbortCtrl: null,
   activeVendor: 'offline',
   eda3dMode: false,
 };
@@ -2596,9 +2626,19 @@ function renderAiMarkdownWithPins(text, locateTargets) {
   return html;
 }
 
+function updateCopilotCtxBadge() {
+  const b = document.getElementById('copilot-ctx-badge');
+  if (!b) return;
+  const turns = Math.floor((appState.chatHistory || []).length / 2);
+  b.textContent = `上下文 ${turns} 轮`;
+  b.className = 'tag ' + (turns > 0 ? 'pass' : 'cold');
+}
+
 function clearCopilotChat() {
+  stopCopilotStream();
   appState.chatHistory = [];
-  document.getElementById('chat-box').innerHTML = '<div class="msg ai">对话已清空，随时继续提问！</div>';
+  updateCopilotCtxBadge();
+  document.getElementById('chat-box').innerHTML = '<div class="msg ai">对话与上下文已清空，重新提问即可开始新一轮缓存会话！</div>';
 }
 
 function sendQuickPrompt(text) {
@@ -2767,29 +2807,251 @@ function applyAiUiActions(actions) {
   });
 }
 
+function stopCopilotStream() {
+  if (appState.chatAbortCtrl) {
+    try { appState.chatAbortCtrl.abort(); } catch (_) {}
+    appState.chatAbortCtrl = null;
+  }
+}
+
 async function sendCopilotMessage() {
   const input = document.getElementById('chat-input');
   const q = input.value.trim();
   if (!q) return;
   if (!appState.loaded) { alert('请先同步或加载一块电路板工程'); return; }
+  if (appState.chatAbortCtrl) {
+    stopCopilotStream();
+  }
   input.value = '';
   appendChatBubble('user', q);
-  const btn = document.getElementById('btn-chat-send');
-  btn.disabled = true; btn.textContent = '...';
+
+  const sendBtn = document.getElementById('btn-chat-send');
+  const stopBtn = document.getElementById('btn-chat-stop');
+  sendBtn.style.display = 'none';
+  stopBtn.style.display = 'inline-flex';
+
+  // Create live streaming AI bubble (Think Box + Tool Trace + Content + Pins + Meta)
+  const box = document.getElementById('chat-box');
+  const div = document.createElement('div');
+  div.className = 'msg ai';
+
+  const thinkEl = document.createElement('details');
+  thinkEl.className = 'think-box';
+  thinkEl.open = true;
+  thinkEl.style.display = 'none';
+  const thinkSum = document.createElement('summary');
+  thinkSum.textContent = '💭 思考过程（流式推理中...）';
+  const thinkBody = document.createElement('div');
+  thinkBody.className = 'think-body';
+  thinkEl.appendChild(thinkSum);
+  thinkEl.appendChild(thinkBody);
+
+  const traceEl = document.createElement('div');
+  traceEl.className = 'tool-trace-list';
+  traceEl.style.display = 'none';
+
+  const contentEl = document.createElement('div');
+  contentEl.innerHTML = '<span style="color:var(--muted);font-size:11px;">⏳ 连接模型中...</span><span class="stream-cursor"></span>';
+
+  const chipsEl = document.createElement('div');
+  chipsEl.className = 'pin-chips';
+  chipsEl.style.display = 'none';
+
+  const metaEl = document.createElement('div');
+  metaEl.style.cssText = 'font-size:10px;color:#64748b;margin-top:6px;';
+
+  div.appendChild(thinkEl);
+  div.appendChild(traceEl);
+  div.appendChild(contentEl);
+  div.appendChild(chipsEl);
+  div.appendChild(metaEl);
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+
+  const ctrl = new AbortController();
+  appState.chatAbortCtrl = ctrl;
+
+  let reasoningText = '';
+  let replyText = '';
+  let storedUser = q;
+  let storedAsst = '';
+  let locateTargets = [];
+  let latestUsage = null;
+  let modelName = '';
+  let latencyMs = 0;
+  let toolCount = 0;
+  let wasAborted = false;
+  let runningToolNodes = {};
+
+  function renderStreamingBody(finalized = false) {
+    if (replyText) {
+      contentEl.innerHTML = renderAiMarkdownWithPins(replyText, locateTargets) + (finalized ? '' : '<span class="stream-cursor"></span>');
+      if (finalized) {
+        contentEl.querySelectorAll('.inline-pin').forEach(el => {
+          const t = locateTargets[Number(el.dataset.tidx)];
+          if (t) el.onclick = () => locateTargetFromChat(t);
+        });
+      }
+    } else if (!finalized) {
+      contentEl.innerHTML = reasoningText
+        ? '<span style="color:var(--muted);font-size:11px;">💭 深度思考中...</span><span class="stream-cursor"></span>'
+        : '<span style="color:var(--muted);font-size:11px;">⏳ 连接模型中...</span><span class="stream-cursor"></span>';
+    }
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function renderMeta(stoppedFlag = false) {
+    const parts = [];
+    if (modelName) parts.push(modelName);
+    if (latencyMs) parts.push(`${latencyMs}ms`);
+    if (toolCount) parts.push(`⚡执行${toolCount}次硬件工具`);
+    if (stoppedFlag) parts.push('⏹ 已手动停止');
+    let html = escapeHtml(parts.join(' · '));
+    if (latestUsage && latestUsage.prompt_tokens > 0) {
+      const hit = latestUsage.cache_hit_tokens || 0;
+      const pt = latestUsage.prompt_tokens || 0;
+      const pct = latestUsage.cache_hit_pct ?? (pt ? Math.round(hit * 1000 / pt) / 10 : 0);
+      const comp = latestUsage.completion_tokens || 0;
+      if (hit > 0) {
+        html += `<span class="cache-badge" title="输入 ${pt} tok（命中缓存 ${hit} tok，仅按 1 折计费），输出 ${comp} tok">⚡缓存命中 ${pct}% (${hit}/${pt})</span>`;
+      } else {
+        html += `<span style="margin-left:6px;color:#94a3b8;" title="首轮正在建立前缀缓存，下一轮将大幅命中缓存省钱">输入 ${pt} / 输出 ${comp} tok（已建缓存）</span>`;
+      }
+    }
+    metaEl.innerHTML = html;
+  }
+
   try {
     const activeStep = appState.loaded.plan.steps[appState.selectedStepIdx] || null;
-    const res = await apiPost('/api/ai/chat', {
-      question: q, history: appState.chatHistory, active_step: activeStep,
-      vendor_id: document.getElementById('active-vendor-select').value || null,
-      serial_port: appState.esp32Port || null,
+    const resp = await fetch('/api/ai/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: q,
+        history: appState.chatHistory,
+        active_step: activeStep,
+        vendor_id: document.getElementById('active-vendor-select').value || null,
+        serial_port: appState.esp32Port || null,
+      }),
+      signal: ctrl.signal,
     });
-    if (!res.ok) { appendChatBubble('ai', '❌ ' + (res.error || '调用失败')); return; }
-    appState.chatHistory.push({ role: 'user', content: q }, { role: 'assistant', content: res.reply });
-    const toolCount = (res.tool_calls || []).length;
-    const meta = `${res.model} · ${res.latency_ms}ms` + (toolCount ? ` · ⚡执行${toolCount}次硬件工具` : '');
-    appendChatBubble('ai', res.reply, res.locate_targets || [], meta, res.tool_calls || []);
-    applyAiUiActions(res.ui_actions || []);
-  } finally { btn.disabled = false; btn.textContent = '发送'; }
+    if (!resp.ok) {
+      const errJson = await resp.json().catch(() => ({}));
+      contentEl.textContent = '❌ ' + (errJson.error || `HTTP ${resp.status}`);
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(5).trim()); } catch (_) { continue; }
+        if (ev.type === 'reasoning') {
+          reasoningText += ev.delta || '';
+          thinkEl.style.display = 'block';
+          thinkBody.textContent = reasoningText;
+          thinkBody.scrollTop = thinkBody.scrollHeight;
+          renderStreamingBody(false);
+        } else if (ev.type === 'content') {
+          replyText += ev.delta || '';
+          if (reasoningText && thinkSum.textContent.includes('推理中')) {
+            thinkSum.textContent = `💭 思考过程（${reasoningText.length} 字 · 点击展开/收起）`;
+          }
+          renderStreamingBody(false);
+        } else if (ev.type === 'tool_start') {
+          traceEl.style.display = 'flex';
+          const row = document.createElement('div');
+          row.className = 'tool-trace-item running';
+          row.innerHTML = `<span>⏳</span><span class="tool-trace-name">${escapeHtml(ev.name)}</span><span>正在执行真实硬件操作...</span>`;
+          traceEl.appendChild(row);
+          runningToolNodes[ev.name] = row;
+          box.scrollTop = box.scrollHeight;
+        } else if (ev.type === 'tool_result' && ev.tool) {
+          toolCount += 1;
+          traceEl.style.display = 'flex';
+          const tc = ev.tool;
+          const row = runningToolNodes[tc.name] || document.createElement('div');
+          delete runningToolNodes[tc.name];
+          row.className = 'tool-trace-item' + (tc.ok ? '' : ' err');
+          row.innerHTML = `<span>${tc.ok ? '⚡' : '⚠️'}</span><span class="tool-trace-name">${escapeHtml(tc.name)}</span><span>${escapeHtml(tc.summary || '')}</span>`;
+          if (!row.parentElement) traceEl.appendChild(row);
+          box.scrollTop = box.scrollHeight;
+        } else if (ev.type === 'ui_action' && ev.action) {
+          applyAiUiActions([ev.action]);
+        } else if (ev.type === 'usage' && ev.usage) {
+          latestUsage = ev.usage;
+          renderMeta(false);
+        } else if (ev.type === 'error') {
+          replyText += `\n❌ ${ev.error || '流式调用出错'}`;
+          renderStreamingBody(true);
+        } else if (ev.type === 'done') {
+          if (ev.reply && !replyText) replyText = ev.reply;
+          storedUser = ev.stored_user_content || q;
+          storedAsst = ev.stored_assistant_content || replyText;
+          locateTargets = ev.locate_targets || [];
+          latestUsage = ev.usage || latestUsage;
+          modelName = ev.model || modelName;
+          latencyMs = ev.latency_ms || latencyMs;
+          if (reasoningText) {
+            thinkSum.textContent = `💭 思考过程（${reasoningText.length} 字 · 点击展开/收起）`;
+            thinkEl.open = false;
+          }
+          renderStreamingBody(true);
+          if (locateTargets.length) {
+            chipsEl.style.display = 'flex';
+            chipsEl.innerHTML = '';
+            locateTargets.slice(0, 10).forEach(t => {
+              const b = document.createElement('button');
+              b.className = 'pin-chip';
+              b.textContent = '📍 ' + t.label;
+              b.onclick = () => locateTargetFromChat(t);
+              chipsEl.appendChild(b);
+            });
+          }
+          renderMeta(Boolean(ev.stopped));
+        }
+      }
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      wasAborted = true;
+      if (reasoningText) {
+        thinkSum.textContent = `💭 思考过程（已中止 · ${reasoningText.length} 字）`;
+      }
+      if (!replyText) replyText = '⏹ 已手动停止生成。';
+      storedAsst = replyText;
+      renderStreamingBody(true);
+      renderMeta(true);
+    } else {
+      contentEl.textContent = '❌ 请求失败: ' + (err?.message || String(err));
+    }
+  } finally {
+    if (appState.chatAbortCtrl === ctrl) appState.chatAbortCtrl = null;
+    sendBtn.style.display = 'inline-flex';
+    stopBtn.style.display = 'none';
+    // Keep append-only history (exact stored_user_content preserves byte-for-byte KV prefix cache!)
+    if (storedAsst || replyText) {
+      appState.chatHistory.push(
+        { role: 'user', content: storedUser },
+        { role: 'assistant', content: storedAsst || replyText }
+      );
+      if (appState.chatHistory.length > 24) {
+        appState.chatHistory = appState.chatHistory.slice(-24);
+      }
+      updateCopilotCtxBadge();
+    }
+    box.scrollTop = box.scrollHeight;
+  }
 }
 
 async function runAiDeepPlan() {
