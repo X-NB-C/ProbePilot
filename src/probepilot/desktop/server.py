@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import socket
 import threading
 import time
 import traceback
@@ -16,6 +17,7 @@ class _ProbePilotHTTPServer(ThreadingHTTPServer):
     """Prevent Windows SO_REUSEADDR duplicate-bind port shadowing."""
 
     allow_reuse_address = os.name != "nt"
+    daemon_threads = True
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -41,6 +43,7 @@ from probepilot.mcu.controller import (
     monitor_live_gpio_pin,
     probe_swd_target,
     scan_mcu_interfaces,
+    wait_live_swd_event,
 )
 from probepilot.planner.testplan import DebugTestPlan, generate_debug_plan
 
@@ -378,6 +381,39 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
 
             if path == "/api/mcu/state":
                 self._send_json({"ok": True, "state": get_live_swd_state()})
+                return
+
+            if path == "/api/mcu/stream":
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except Exception:
+                    pass
+                self.send_response(200)
+                self._add_cors_headers()
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                seq = -1
+                try:
+                    # Push immediate initial snapshot
+                    seq, snap = wait_live_swd_event(-1, timeout=0.01)
+                    self.wfile.write(f"data: {json.dumps(snap, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        new_seq, snap = wait_live_swd_event(seq, timeout=1.5)
+                        if new_seq != seq:
+                            seq = new_seq
+                            self.wfile.write(f"data: {json.dumps(snap, ensure_ascii=False)}\n\n".encode("utf-8"))
+                        else:
+                            self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        if not snap.get("running") and seq > 0 and snap.get("toggle_count", 0) == 0:
+                            # Stay open briefly in case user clicks blink right away
+                            continue
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
                 return
 
             if path == "/api/bridge/health":

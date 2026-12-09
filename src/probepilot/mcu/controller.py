@@ -417,16 +417,23 @@ class _LiveSwdBlinker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._seq = 0
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._active_info: dict[str, Any] = {}
+
+    def _notify_locked(self) -> None:
+        self._seq += 1
+        self._cond.notify_all()
 
     def stop(self) -> None:
         with self._lock:
             self._stop_evt.set()
             t = self._thread
             self._thread = None
-            self._active_info = {}
+            self._active_info = {"running": False, "led_on": False}
+            self._notify_locked()
         if t is not None and t.is_alive():
             t.join(timeout=2.5)
 
@@ -518,6 +525,18 @@ class _LiveSwdBlinker:
 
             if mode == "on":
                 target.write32(bsrr_addr, on_mask)
+                _ = target.read32(int(regs["idr"]))
+                with self._lock:
+                    self._active_info = {
+                        "running": False,
+                        "pin": f"P{port_letter}{bit}",
+                        "freq_hz": 0.0,
+                        "led_on": True,
+                        "toggle_count": 1,
+                        "probe": str(session.probe.description),
+                        "core": core_name,
+                    }
+                    self._notify_locked()
                 session.close()
                 return {
                     "ok": True,
@@ -544,6 +563,7 @@ class _LiveSwdBlinker:
                     "probe": str(session.probe.description),
                     "core": core_name,
                 }
+                self._notify_locked()
 
             def _blink_worker() -> None:
                 led_on = True
@@ -552,7 +572,7 @@ class _LiveSwdBlinker:
                 try:
                     while not stop_evt.is_set():
                         target.write32(bsrr_addr, on_mask if led_on else off_mask)
-                        # Read back real hardware IDR bit so UI mirrors actual physical pin voltage!
+                        # Read back real hardware IDR bit (also flushes SWD USB write in <1ms)
                         try:
                             idr_val = target.read32(idr_addr)
                             bit_hi = bool((idr_val >> bit) & 1)
@@ -563,6 +583,7 @@ class _LiveSwdBlinker:
                         with self._lock:
                             self._active_info["led_on"] = actual_on
                             self._active_info["toggle_count"] = count
+                            self._notify_locked()
                         led_on = not led_on
                         next_edge += half_period
                         wait_s = next_edge - time.perf_counter()
@@ -572,6 +593,7 @@ class _LiveSwdBlinker:
                             next_edge = time.perf_counter()
                     try:
                         target.write32(bsrr_addr, off_mask)
+                        _ = target.read32(idr_addr)
                         target.resume()
                     except Exception:
                         pass
@@ -581,6 +603,7 @@ class _LiveSwdBlinker:
                     with self._lock:
                         self._active_info["running"] = False
                         self._active_info["led_on"] = False
+                        self._notify_locked()
                     try:
                         session.close()
                     except Exception:
@@ -611,6 +634,12 @@ class _LiveSwdBlinker:
         with self._lock:
             return dict(self._active_info)
 
+    def wait_event(self, last_seq: int, timeout: float = 1.0) -> tuple[int, dict[str, Any]]:
+        with self._cond:
+            if self._seq == last_seq:
+                self._cond.wait(timeout=timeout)
+            return self._seq, dict(self._active_info)
+
 
 _LIVE_BLINKER = _LiveSwdBlinker()
 
@@ -618,6 +647,11 @@ _LIVE_BLINKER = _LiveSwdBlinker()
 def get_live_swd_state() -> dict[str, Any]:
     """Return real-time physical LED state read back from STM32 GPIO IDR during active SWD blink."""
     return _LIVE_BLINKER.get_state()
+
+
+def wait_live_swd_event(last_seq: int, timeout: float = 1.0) -> tuple[int, dict[str, Any]]:
+    """Block until the next hardware GPIO edge (sub-millisecond wake-up for SSE streaming)."""
+    return _LIVE_BLINKER.wait_event(last_seq, timeout=timeout)
 
 
 def stop_live_swd_blink() -> None:

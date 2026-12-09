@@ -323,7 +323,7 @@
   /* Collapsible MCU Widget */
   .virtual-led {
     width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
-    background: #1f2937; border: 2.5px solid #374151; transition: all .08s;
+    background: #1f2937; border: 2.5px solid #374151; transition: none;
   }
   .virtual-led.on.green { background: #22c55e; border-color: #86efac; box-shadow: 0 0 20px #22c55e, inset 0 0 8px #fff; }
   .virtual-led.on.red { background: #ef4444; border-color: #fca5a5; box-shadow: 0 0 20px #ef4444, inset 0 0 8px #fff; }
@@ -833,8 +833,14 @@
           <button class="btn icon-only" onclick="monitorExistingFirmwarePin()" title="不暂停原程序，直接通过 SWD 实测当前引脚的真实闪烁频率">🔍 测原程序</button>
         </div>
         <div class="row" style="margin-bottom:6px;">
-          <button class="btn primary" style="flex:1;justify-content:center;" onclick="triggerMcuBlink('blink')">▶ 1Hz 同步闪烁</button>
-          <button class="btn" onclick="triggerMcuBlink('off')">⏹ 停止</button>
+          <select id="mcu-freq-select" style="width:68px;padding:4px 5px;font-size:11px;" title="选择闪烁频率">
+            <option value="0.5">0.5Hz</option>
+            <option value="1.0" selected>1Hz</option>
+            <option value="2.0">2Hz</option>
+          </select>
+          <button class="btn primary" style="flex:1;justify-content:center;" onclick="triggerMcuBlink('blink')">▶ 同步闪烁</button>
+          <button class="btn amber icon-only" onclick="triggerMcuBlink('on')" title="让选中 LED 常亮（用于快速核对高/低电平极性）">💡 常亮</button>
+          <button class="btn icon-only" onclick="triggerMcuBlink('off')" title="停止控灯并恢复原程序运行">⏹ 停止</button>
         </div>
         <div id="mcu-flash-row" class="row" style="display:none;margin-bottom:6px;">
           <select id="mcu-fw-select" style="flex:1;padding:4px 6px;font-size:11px;"></select>
@@ -997,6 +1003,7 @@ const appState = {
   highlightFaults: [],
   builtinCases: {},
   blinkTimer: null,
+  blinkStream: null,
   autoPollTimer: null,
   esp32Port: null,
   edaConnected: false,
@@ -1099,7 +1106,7 @@ function askAiAboutLive() {
   });
 })();
 
-async function apiGet(url) { return await (await fetch(url)).json(); }
+async function apiGet(url) { return await (await fetch(url, { cache: 'no-store' })).json(); }
 async function apiPost(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
   return await r.json();
@@ -2272,8 +2279,17 @@ function showHilCheck(chk) {
 // --- Smart Collapsible MCU Panel ---
 function stopBlink() {
   if (appState.blinkTimer) { clearInterval(appState.blinkTimer); appState.blinkTimer = null; }
+  if (appState.blinkStream) { try { appState.blinkStream.close(); } catch (_) {} appState.blinkStream = null; }
   const led = document.getElementById('virtual-led');
   if (led) led.className = 'virtual-led';
+}
+
+function getSortedMcuLeds() {
+  const leds = (appState.loaded && appState.loaded.summary && appState.loaded.summary.leds) || [];
+  return leds
+    .filter(l => l.control_type === 'mcu_gpio')
+    .slice()
+    .sort((a, b) => String(a.led_designator || '').localeCompare(String(b.led_designator || ''), undefined, { numeric: true }));
 }
 
 function updateMcuPanelState() {
@@ -2282,7 +2298,7 @@ function updateMcuPanelState() {
   if (!d) return;
   const mcus = d.summary.mcus || [];
   const leds = d.summary.leds || [];
-  const mcuLeds = leds.filter(l => l.control_type === 'mcu_gpio');
+  const mcuLeds = getSortedMcuLeds();
   const badge = document.getElementById('mcu-transport');
   const noMcuBar = document.getElementById('mcu-nomcu-bar');
   const activeBody = document.getElementById('mcu-active-body');
@@ -2332,7 +2348,7 @@ function updateMcuPanelState() {
 function getSelectedMcuLed() {
   if (!appState.loaded) return null;
   const mcus = appState.loaded.summary.mcus || [];
-  const mcuLeds = (appState.loaded.summary.leds || []).filter(l => l.control_type === 'mcu_gpio');
+  const mcuLeds = getSortedMcuLeds();
   if (!mcus.length || !mcuLeds.length) return null;
   const sel = document.getElementById('mcu-led-select');
   const idx = sel ? Number(sel.value || 0) : 0;
@@ -2429,42 +2445,50 @@ async function triggerMcuBlink(mode) {
   const fam = cur ? cur.mcu.family : (mcuStep?.mcu_action?.family || 'stm32');
   const mcuPart = cur ? (cur.mcu.part || '') : (mcuStep?.mcu_action?.mcu_part || '');
   const pinName = cur ? cur.led.mcu_pin_name : (mcuStep?.mcu_action?.pin_name || 'PC13');
+  const ledName = cur ? cur.led.led_designator : 'LED';
   const activeLvl = cur ? cur.led.active_level : (mcuStep?.mcu_action?.active_level || 'low');
   const color = (cur && cur.led.color) || (mcuStep?.expected?.led_color) || 'green';
+  const freqSel = document.getElementById('mcu-freq-select');
+  const freqHz = freqSel ? Number(freqSel.value || 1.0) : 1.0;
+
   const res = await apiPost('/api/mcu/control', {
-    family: fam, mcu_part: mcuPart, pin_name: pinName, mode, freq_hz: 1.0,
+    family: fam, mcu_part: mcuPart, pin_name: pinName, mode, freq_hz: freqHz,
     active_level: activeLvl, port: appState.esp32Port, led_color: color,
   });
   if (!res.ok) { alert(res.error || '控灯被拦截'); return; }
   const r = res.result;
   const badge = document.getElementById('mcu-transport');
-  badge.textContent = r.transport === 'swd_live' ? '✅ 真机SWD锁相' : r.transport;
+  badge.textContent = r.transport === 'swd_live' ? '✅ 真机SSE零延迟锁相' : r.transport;
   badge.className = 'tag ' + (r.transport === 'swd_live' ? 'pass' : 'cold');
   document.getElementById('mcu-wire-cmd').textContent = r.wire_command;
   const ledEl = document.getElementById('virtual-led');
   if (mode === 'blink') {
-    document.getElementById('led-status-title').textContent = `${r.pin_name} @ ${r.freq_hz}Hz ${r.transport === 'swd_live' ? '硬件锁相同步中' : '演示闪烁'}`;
+    document.getElementById('led-status-title').textContent = `${ledName} (${r.pin_name}) @ ${r.freq_hz}Hz ${r.transport === 'swd_live' ? '硬件SSE零延迟同步' : '演示闪烁'}`;
     document.getElementById('led-status-sub').textContent = r.message;
     if (r.transport === 'swd_live') {
-      // Hardware-locked mirror: poll real GPIO IDR state every 90ms -> ZERO phase drift vs physical LED!
-      let syncBusy = false;
-      appState.blinkTimer = setInterval(async () => {
-        if (syncBusy) return;
-        syncBusy = true;
+      // Sub-millisecond Server-Sent Events push right after SWD BSRR+IDR edge (ZERO polling delay!)
+      ledEl.className = 'virtual-led on ' + color;
+      const es = new EventSource('/api/mcu/stream');
+      appState.blinkStream = es;
+      es.onmessage = (ev) => {
         try {
-          const st = await apiGet('/api/mcu/state');
-          if (st.ok && st.state && st.state.running) {
-            ledEl.className = 'virtual-led' + (st.state.led_on ? (' on ' + color) : '');
+          const st = JSON.parse(ev.data);
+          if (st && st.running) {
+            ledEl.className = 'virtual-led' + (st.led_on ? (' on ' + color) : '');
           }
         } catch (_) {}
-        finally { syncBusy = false; }
-      }, 90);
+      };
     } else {
       let on = true;
       ledEl.className = 'virtual-led on ' + color;
-      appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, 500);
+      appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, Math.round(500 / Math.max(freqHz, 0.2)));
     }
+  } else if (mode === 'on') {
+    ledEl.className = 'virtual-led on ' + color;
+    document.getElementById('led-status-title').textContent = `${ledName} (${r.pin_name}) 常亮锁定中`;
+    document.getElementById('led-status-sub').textContent = '请核对板子上该灯是否同步常亮（若反了说明硬件极性相反）';
   } else {
+    ledEl.className = 'virtual-led';
     document.getElementById('led-status-title').textContent = '已停止（芯片已恢复自由运行）';
     document.getElementById('led-status-sub').textContent = r.message;
   }
