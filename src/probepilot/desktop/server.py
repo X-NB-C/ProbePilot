@@ -214,7 +214,7 @@ def _list_directory(dir_path: str | None = None) -> dict[str, Any]:
                         "has_eprj3": has_eprj3 or has_sch_pdf,
                     }
                 )
-            elif item.suffix.lower() in (".eprj3", ".epro", ".epro2"):
+            elif item.suffix.lower() in (".eprj3", ".epro", ".epro2", ".epru"):
                 entries.append(
                     {
                         "name": item.name,

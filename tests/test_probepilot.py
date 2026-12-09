@@ -231,6 +231,39 @@ class TestProbePilotCore(unittest.TestCase):
         self.assertEqual(live_ir.live_session_id, "sess_test")
         self.assertEqual(live_ir.components["C1"].pcb.pad_coords["2"], (520.0, 300.0))
 
+        # 3. Verify EasyEDA Pro V4 `.epro2` (ZIP containing `project2.json` + `*.epru` `header||body|` stream)
+        with tempfile.TemporaryDirectory() as td:
+            epro2_path = Path(td) / "demo_v4_board.epro2"
+            epru_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"DEVICE","uuid":"dev_cap1"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"CL21A106K","attributes":{"Manufacturer Part":"CL21A106K","Supplier Part":"C15850","Supplier Footprint":"0805","Value":"10uF","Voltage Rating":"25V"}}|',
+                '{"type":"DOCHEAD","ticket":3}||{"docType":"FOOTPRINT","uuid":"fp_0805"}|',
+                '{"type":"PAD","ticket":4,"id":"e1"}||{"num":"1","centerX":-40,"centerY":0,"defaultPad":{"width":35,"height":45}}|',
+                '{"type":"PAD","ticket":5,"id":"e2"}||{"num":"2","centerX":40,"centerY":0,"defaultPad":{"width":35,"height":45}}|',
+                '{"type":"DOCHEAD","ticket":6}||{"docType":"PCB","uuid":"pcb_v4"}|',
+                '{"type":"COMPONENT","ticket":7,"id":"cmp1"}||{"layerId":1,"x":500,"y":300,"angle":90,"attrs":{"Unique ID":"gge1"}}|',
+                '{"type":"ATTR","ticket":8,"id":"a1"}||{"parentId":"cmp1","key":"Designator","value":"C1"}|',
+                '{"type":"ATTR","ticket":9,"id":"a2"}||{"parentId":"cmp1","key":"Device","value":"dev_cap1"}|',
+                '{"type":"ATTR","ticket":10,"id":"a3"}||{"parentId":"cmp1","key":"Footprint","value":"fp_0805"}|',
+                '{"type":"PAD_NET","ticket":11,"id":"[\\"PAD_NET\\",\\"cmp1\\",\\"1\\",\\"e1\\"]"}||{"padNet":"+15V"}|',
+                '{"type":"PAD_NET","ticket":12,"id":"[\\"PAD_NET\\",\\"cmp1\\",\\"2\\",\\"e2\\"]"}||{"padNet":"GND"}|',
+                '{"type":"LINE","ticket":13,"id":"l1"}||{"layerId":1,"startX":500,"startY":260,"endX":600,"endY":260,"width":10}|',
+                '{"type":"POLY","ticket":14,"id":"p1"}||{"layerId":11,"path":[0,0,"L",1000,0,"L",1000,800,"L",0,800]}|',
+            ]
+            with zipfile.ZipFile(epro2_path, "w") as zf:
+                zf.writestr("project2.json", json.dumps({"title": "DemoV4Power", "editorVersion": "4.1.126"}))
+                zf.writestr("DemoV4Power.epru", "\n".join(epru_lines))
+
+            ir_v4 = parse_eprj3(epro2_path)
+            self.assertEqual(ir_v4.project_name, "DemoV4Power")
+            self.assertIn("C1", ir_v4.components)
+            self.assertEqual(ir_v4.components["C1"].lcsc_part, "C15850")
+            self.assertEqual(ir_v4.components["C1"].value, "10uF")
+            self.assertEqual(ir_v4.components["C1"].pcb.pad_nets["1"], "+15V")
+            self.assertEqual(ir_v4.components["C1"].pcb.pad_coords["2"], (500.0, 340.0))
+            self.assertEqual(len(ir_v4.pcb_geometry.get("tracks", [])), 1)
+            self.assertEqual(len(ir_v4.pcb_geometry.get("outlines", [])), 1)
+
     def test_desktop_http_api_roundtrip(self) -> None:
         srv = create_server(host="127.0.0.1", port=0, workspace_root=REPO_ROOT)
         port = srv.server_address[1]
