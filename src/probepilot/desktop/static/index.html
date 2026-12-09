@@ -859,7 +859,9 @@
       <div id="mcu-nomcu-bar" style="display:none;font-size:11px;color:var(--muted);margin-top:6px;line-height:1.45;"></div>
       <div id="mcu-active-body" style="display:none;margin-top:8px;">
         <div class="row" style="background:#091120;border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:8px;">
-          <div id="virtual-led" class="virtual-led"></div>
+          <div id="virtual-led-strip" style="display:flex;gap:8px;align-items:center;">
+            <div id="virtual-led" class="virtual-led"></div>
+          </div>
           <div style="flex:1;min-width:0;">
             <div id="led-status-title" style="font-size:12px;font-weight:700;">-</div>
             <div id="led-status-sub" style="font-size:11px;color:var(--muted);margin-top:2px;">-</div>
@@ -998,9 +1000,9 @@
   </div>
   <div class="ai-float-quick">
     <span class="q-chip" onclick="sendQuickPrompt('帮我探测一下芯片状态、片内有没有程序，并实测 LED1 当前的真实闪烁频率。')">🔌 查芯片与程序</span>
-    <span class="q-chip" onclick="sendQuickPrompt('帮我把 LED1 以 2Hz 频率闪烁起来，让我核对板子指示灯。')">💡 AI控灯2Hz</span>
+    <span class="q-chip" onclick="sendQuickPrompt('帮我直接做一个干净的真流水灯（LED1 和 LED2 交替 350ms 依次点亮，不要错频重叠）。')">🌈 AI真流水灯</span>
+    <span class="q-chip" onclick="sendQuickPrompt('免 Keil 直接编译并烧录一个真流水灯固件进 Flash，让板子脱离电脑也能自己跑。')">⚡ 编译烧录流水灯</span>
     <span class="q-chip" onclick="sendQuickPrompt('请停止闪灯，恢复片内原程序运行。')">⏹ 停止控灯</span>
-    <span class="q-chip" onclick="sendQuickPrompt('请结合真实器件和网表，用精炼要点拆解这块板子的电路原理架构和上电调试重点。')">🧠 解读整板</span>
     <span class="q-chip" onclick="sendQuickPrompt('帮我读取一下万用表当前实时数值，结合当前测试步骤判断是否正常？')">📊 测表分析</span>
   </div>
   <div id="chat-box" class="ai-float-body">
@@ -2326,8 +2328,34 @@ function showHilCheck(chk) {
 function stopBlink() {
   if (appState.blinkTimer) { clearInterval(appState.blinkTimer); appState.blinkTimer = null; }
   if (appState.blinkStream) { try { appState.blinkStream.close(); } catch (_) {} appState.blinkStream = null; }
-  const led = document.getElementById('virtual-led');
-  if (led) led.className = 'virtual-led';
+  document.querySelectorAll('#virtual-led-strip .virtual-led').forEach(el => { el.className = 'virtual-led'; });
+}
+
+function renderVirtualLedStrip(mcuLeds) {
+  const strip = document.getElementById('virtual-led-strip');
+  if (!strip) return;
+  const list = (mcuLeds && mcuLeds.length) ? mcuLeds : [{ led_designator: 'LED', mcu_pin_name: '', color: 'green' }];
+  strip.innerHTML = list.slice(0, 6).map((l, idx) => `
+    <div style="display:flex;flex-direction:column;align-items:center;gap:2px;">
+      <div ${idx === 0 ? 'id="virtual-led"' : ''} class="virtual-led" data-pin="${escapeHtml((l.mcu_pin_name || '').toUpperCase())}" data-color="${escapeHtml(l.color || 'green')}"></div>
+      ${list.length > 1 ? `<span style="font-size:9px;color:var(--muted);font-family:Consolas,monospace;">${escapeHtml(l.led_designator || l.mcu_pin_name || '')}</span>` : ''}
+    </div>
+  `).join('');
+}
+
+function syncVirtualLedStripFromStates(pinStates, fallbackOn, fallbackColor) {
+  const bulbs = document.querySelectorAll('#virtual-led-strip .virtual-led');
+  if (pinStates && typeof pinStates === 'object' && Object.keys(pinStates).length) {
+    bulbs.forEach(el => {
+      const p = (el.dataset.pin || '').toUpperCase();
+      const c = el.dataset.color || fallbackColor || 'green';
+      const on = Boolean(pinStates[p]);
+      el.className = 'virtual-led' + (on ? (' on ' + c) : '');
+    });
+  } else {
+    const first = document.getElementById('virtual-led');
+    if (first) first.className = 'virtual-led' + (fallbackOn ? (' on ' + (fallbackColor || first.dataset.color || 'green')) : '');
+  }
 }
 
 function getSortedMcuLeds() {
@@ -2367,6 +2395,7 @@ function updateMcuPanelState() {
         `<option value="${idx}">${l.led_designator} (${l.mcu_pin_name} · ${l.active_level === 'low' ? '低电平亮' : '高电平亮'})</option>`
       ).join('');
     }
+    renderVirtualLedStrip(mcuLeds);
     const l = mcuLeds[0];
     badge.textContent = `${m.part || m.family.toUpperCase()} · ${l.mcu_pin_name}`; badge.className = 'tag pass';
     noMcuBar.style.display = 'none'; activeBody.style.display = 'block';
@@ -2513,28 +2542,26 @@ async function triggerMcuBlink(mode) {
     document.getElementById('led-status-sub').textContent = r.message;
     if (r.transport === 'swd_live') {
       // Sub-millisecond Server-Sent Events push right after SWD BSRR+IDR edge (ZERO polling delay!)
-      ledEl.className = 'virtual-led on ' + color;
+      syncVirtualLedStripFromStates({ [String(r.pin_name || '').toUpperCase()]: true }, true, color);
       const es = new EventSource('/api/mcu/stream');
       appState.blinkStream = es;
       es.onmessage = (ev) => {
         try {
           const st = JSON.parse(ev.data);
-          if (st && st.running) {
-            ledEl.className = 'virtual-led' + (st.led_on ? (' on ' + color) : '');
-          }
+          if (st && st.running) syncVirtualLedStripFromStates(st.pin_states, st.led_on, color);
         } catch (_) {}
       };
     } else {
       let on = true;
-      ledEl.className = 'virtual-led on ' + color;
-      appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, Math.round(500 / Math.max(freqHz, 0.2)));
+      syncVirtualLedStripFromStates({ [String(r.pin_name || '').toUpperCase()]: true }, true, color);
+      appState.blinkTimer = setInterval(() => { on = !on; syncVirtualLedStripFromStates({ [String(r.pin_name || '').toUpperCase()]: on }, on, color); }, Math.round(500 / Math.max(freqHz, 0.2)));
     }
   } else if (mode === 'on') {
-    ledEl.className = 'virtual-led on ' + color;
+    syncVirtualLedStripFromStates({ [String(r.pin_name || '').toUpperCase()]: true }, true, color);
     document.getElementById('led-status-title').textContent = `${ledName} (${r.pin_name}) 常亮锁定中`;
     document.getElementById('led-status-sub').textContent = '请核对板子上该灯是否同步常亮（若反了说明硬件极性相反）';
   } else {
-    ledEl.className = 'virtual-led';
+    stopBlink();
     document.getElementById('led-status-title').textContent = '已停止（芯片已恢复自由运行）';
     document.getElementById('led-status-sub').textContent = r.message;
   }
@@ -2778,29 +2805,55 @@ function applyAiUiActions(actions) {
         document.getElementById('led-status-title').textContent = `🤖 AI控制 ${act.led_designator} (${act.pin_name}) @ ${act.freq_hz}Hz`;
         document.getElementById('led-status-sub').textContent = act.message || '';
         if (act.transport === 'swd_live') {
-          ledEl.className = 'virtual-led on ' + color;
+          syncVirtualLedStripFromStates({ [String(act.pin_name || '').toUpperCase()]: true }, true, color);
           const es = new EventSource('/api/mcu/stream');
           appState.blinkStream = es;
           es.onmessage = (ev) => {
             try {
               const st = JSON.parse(ev.data);
-              if (st && st.running) ledEl.className = 'virtual-led' + (st.led_on ? (' on ' + color) : '');
+              if (st && st.running) syncVirtualLedStripFromStates(st.pin_states, st.led_on, color);
             } catch (_) {}
           };
         } else {
           let on = true;
-          ledEl.className = 'virtual-led on ' + color;
-          appState.blinkTimer = setInterval(() => { on = !on; ledEl.className = 'virtual-led' + (on ? (' on ' + color) : ''); }, Math.round(500 / Math.max(Number(act.freq_hz) || 1, 0.2)));
+          syncVirtualLedStripFromStates({ [String(act.pin_name || '').toUpperCase()]: true }, true, color);
+          appState.blinkTimer = setInterval(() => { on = !on; syncVirtualLedStripFromStates({ [String(act.pin_name || '').toUpperCase()]: on }, on, color); }, Math.round(500 / Math.max(Number(act.freq_hz) || 1, 0.2)));
         }
       } else if (act.mode === 'on') {
-        ledEl.className = 'virtual-led on ' + color;
+        syncVirtualLedStripFromStates({ [String(act.pin_name || '').toUpperCase()]: true }, true, color);
         document.getElementById('led-status-title').textContent = `🤖 AI已常亮 ${act.led_designator} (${act.pin_name})`;
         document.getElementById('led-status-sub').textContent = act.message || '';
       } else {
-        ledEl.className = 'virtual-led';
+        stopBlink();
         document.getElementById('led-status-title').textContent = '🤖 AI已停止控灯（原程序恢复运行）';
         document.getElementById('led-status-sub').textContent = act.message || '';
       }
+    } else if (act.action === 'mcu_sequence') {
+      stopBlink();
+      const badge = document.getElementById('mcu-transport');
+      badge.textContent = '🌈 AI真流水SSE锁相';
+      badge.className = 'tag pass';
+      document.getElementById('led-status-title').textContent = `🌈 AI原子多灯时序 [${act.preset || 'custom'}] (${act.frame_count || 0}帧)`;
+      document.getElementById('led-status-sub').textContent = act.message || '';
+      const wireEl = document.getElementById('mcu-wire-cmd');
+      if (wireEl) wireEl.textContent = `SWD_SEQ: ${(act.pins || []).map(p => p.name).join(' + ')} | atomic BSRR`;
+      const es = new EventSource('/api/mcu/stream');
+      appState.blinkStream = es;
+      es.onmessage = (ev) => {
+        try {
+          const st = JSON.parse(ev.data);
+          if (st && st.running) syncVirtualLedStripFromStates(st.pin_states, st.led_on, 'green');
+        } catch (_) {}
+      };
+    } else if (act.action === 'mcu_flash' && act.data) {
+      stopBlink();
+      const badge = document.getElementById('mcu-transport');
+      badge.textContent = '⚡ AI已烧录独立固件';
+      badge.className = 'tag pass';
+      document.getElementById('led-status-title').textContent = '⚡ 裸机固件已烧录并复位运行';
+      document.getElementById('led-status-sub').textContent = act.data.message || '';
+      const wireEl = document.getElementById('mcu-wire-cmd');
+      if (wireEl) wireEl.textContent = act.data.message || '';
     } else if (act.action === 'locate' && act.designator) {
       locateTargetFromChat({ designator: act.designator, pad: act.pad || '1', net: '' });
     }

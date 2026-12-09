@@ -448,6 +448,24 @@ class TestProbePilotCore(unittest.TestCase):
         norm = _normalize_usage({"prompt_tokens": 2000, "completion_tokens": 100, "prompt_cache_hit_tokens": 1800})
         self.assertEqual(norm["cache_hit_tokens"], 1800)
         self.assertEqual(norm["cache_miss_tokens"], 200)
+
+        # Bare-metal pure-Python ARM Thumb-1 SysTick firmware compiler (zero Keil/GCC required!)
+        from probepilot.mcu.firmware_gen import compile_stm32_sequence_firmware
+
+        fw = compile_stm32_sequence_firmware(
+            mcu_part="STM32H743VIT6",
+            pins=[{"name": "PE9", "active_level": "low"}, {"name": "PE10", "active_level": "low"}],
+            frames=[
+                {"states": {"PE9": True, "PE10": False}, "duration_ms": 350},
+                {"states": {"PE9": False, "PE10": True}, "duration_ms": 350},
+            ],
+        )
+        self.assertTrue(fw["ok"])
+        self.assertEqual(fw["series"], "h7")
+        self.assertEqual(fw["flash_base"], "0x08000000")
+        self.assertEqual(fw["reset_vector"], "0x08000011")
+        self.assertIn(":020000040800F2", fw["hex_text"])
+        self.assertIn(":00000001FF", fw["hex_text"])
         stop_live_swd_blink()
 
 

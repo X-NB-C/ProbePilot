@@ -582,6 +582,7 @@ class _LiveSwdBlinker:
                         count += 1
                         with self._lock:
                             self._active_info["led_on"] = actual_on
+                            self._active_info["pin_states"] = {f"P{port_letter}{bit}": actual_on}
                             self._active_info["toggle_count"] = count
                             self._notify_locked()
                         led_on = not led_on
@@ -622,6 +623,188 @@ class _LiveSwdBlinker:
                 "bsrr_addr": bsrr_addr,
                 "on_mask": on_mask,
                 "off_mask": off_mask,
+            }
+        except Exception as exc:
+            try:
+                session.close()
+            except Exception:
+                pass
+            return {"ok": False, "reason": str(exc)}
+
+    def apply_sequence(
+        self,
+        mcu_part: str,
+        pins: list[dict[str, Any]],
+        frames: list[dict[str, Any]],
+        repeat: bool = True,
+    ) -> dict[str, Any]:
+        """Run an atomic multi-pin LED/GPIO pattern (running light, chaser, SOS, binary counter) over one SWD session."""
+        self.stop()
+        if not pins or not frames:
+            return {"ok": False, "reason": "pins 与 frames 不能为空"}
+        try:
+            from pyocd.core.helpers import ConnectHelper  # type: ignore
+        except ImportError:
+            return {"ok": False, "reason": "pyocd_not_installed"}
+
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override="cortex_m",
+            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "reason": "未检测到在线 SWD 烧录器"}
+
+        try:
+            session.open()
+            target = session.target
+            cpuid = target.read32(0xE000ED00)
+            core_name = _decode_cortex_cpuid(cpuid)
+            eff_part = mcu_part
+            if not eff_part and ((cpuid >> 4) & 0xFFF) == 0xC27:
+                eff_part = "STM32H743"
+
+            try:
+                target.halt()
+            except Exception:
+                pass
+
+            # Configure all target pins once in this unified SWD session
+            pin_meta: dict[str, dict[str, Any]] = {}
+            idr_addrs: set[int] = set()
+            off_bsrr_by_addr: dict[int, int] = {}
+            for p in pins:
+                pname = str(p.get("name") or "").strip().upper()
+                parsed = _parse_stm32_pin(pname)
+                if not parsed:
+                    continue
+                port_letter, bit = parsed
+                active_level = str(p.get("active_level") or "low").strip().lower()
+                regs = _stm32_gpio_regs(eff_part, port_letter)
+                self._configure_pin_output(target, regs, bit)
+                bsrr_addr = int(regs["bsrr"])
+                idr_addr = int(regs["idr"])
+                idr_addrs.add(idr_addr)
+                off_mask = (1 << bit) if active_level == "low" else (1 << (bit + 16))
+                off_bsrr_by_addr[bsrr_addr] = off_bsrr_by_addr.get(bsrr_addr, 0) | off_mask
+                pin_meta[pname] = {
+                    "port": port_letter,
+                    "bit": bit,
+                    "active_level": active_level,
+                    "bsrr_addr": bsrr_addr,
+                    "idr_addr": idr_addr,
+                }
+
+            if not pin_meta:
+                session.close()
+                return {"ok": False, "reason": "未能识别任何有效的 STM32 引脚"}
+
+            # Precompile each frame into atomic per-port BSRR writes (0us skew between pins on same port!)
+            compiled_frames: list[tuple[dict[int, int], float]] = []
+            for fr in frames[:64]:
+                states = fr.get("states") or {}
+                dur_s = max(0.02, min(float(fr.get("duration_ms", 500)) / 1000.0, 30.0))
+                per_port: dict[int, int] = {}
+                for pname, pm in pin_meta.items():
+                    is_on = bool(states.get(pname, False))
+                    bit = pm["bit"]
+                    if pm["active_level"] == "low":
+                        mask = (1 << (bit + 16)) if is_on else (1 << bit)
+                    else:
+                        mask = (1 << bit) if is_on else (1 << (bit + 16))
+                    addr = pm["bsrr_addr"]
+                    per_port[addr] = per_port.get(addr, 0) | mask
+                compiled_frames.append((per_port, dur_s))
+
+            stop_evt = threading.Event()
+            pin_names = list(pin_meta.keys())
+            with self._lock:
+                self._active_info = {
+                    "running": True,
+                    "mode": "sequence",
+                    "pins": pin_names,
+                    "pin": ",".join(pin_names),
+                    "frame_count": len(compiled_frames),
+                    "frame_index": 0,
+                    "pin_states": {k: False for k in pin_names},
+                    "led_on": False,
+                    "toggle_count": 0,
+                    "probe": str(session.probe.description),
+                    "core": core_name,
+                }
+                self._notify_locked()
+
+            def _seq_worker() -> None:
+                next_edge = time.perf_counter()
+                count = 0
+                try:
+                    while not stop_evt.is_set():
+                        for idx, (per_port, dur_s) in enumerate(compiled_frames):
+                            if stop_evt.is_set():
+                                break
+                            for bsrr_addr, bsrr_val in per_port.items():
+                                target.write32(bsrr_addr, bsrr_val)
+                            # Read back actual hardware IDR bits (also flushes SWD USB writes in <1ms!)
+                            idr_cache: dict[int, int] = {}
+                            for ia in idr_addrs:
+                                try:
+                                    idr_cache[ia] = target.read32(ia)
+                                except Exception:
+                                    idr_cache[ia] = 0
+                            actual_states: dict[str, bool] = {}
+                            for pname, pm in pin_meta.items():
+                                bit_hi = bool((idr_cache.get(pm["idr_addr"], 0) >> pm["bit"]) & 1)
+                                actual_states[pname] = (not bit_hi) if pm["active_level"] == "low" else bit_hi
+                            count += 1
+                            with self._lock:
+                                self._active_info["frame_index"] = idx
+                                self._active_info["pin_states"] = actual_states
+                                self._active_info["led_on"] = any(actual_states.values())
+                                self._active_info["toggle_count"] = count
+                                self._notify_locked()
+
+                            next_edge += dur_s
+                            wait_s = next_edge - time.perf_counter()
+                            if wait_s > 0:
+                                stop_evt.wait(wait_s)
+                            else:
+                                next_edge = time.perf_counter()
+                        if not repeat:
+                            break
+                    try:
+                        for bsrr_addr, off_val in off_bsrr_by_addr.items():
+                            target.write32(bsrr_addr, off_val)
+                        for ia in idr_addrs:
+                            _ = target.read32(ia)
+                        target.resume()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+                finally:
+                    with self._lock:
+                        self._active_info["running"] = False
+                        self._active_info["led_on"] = False
+                        self._active_info["pin_states"] = {k: False for k in pin_names}
+                        self._notify_locked()
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+
+            t = threading.Thread(target=_seq_worker, name="ProbePilot-SWD-Sequence", daemon=True)
+            with self._lock:
+                self._stop_evt = stop_evt
+                self._thread = t
+            t.start()
+            return {
+                "ok": True,
+                "transport": "swd_live",
+                "probe": str(session.probe.description),
+                "core": core_name,
+                "pins": pin_names,
+                "frame_count": len(compiled_frames),
+                "message": f"✅ 已启动原子多引脚 SWD 时序（{', '.join(pin_names)}，共 {len(compiled_frames)} 帧，零串相/单时钟同步）！",
             }
         except Exception as exc:
             try:
@@ -861,3 +1044,48 @@ def read_swd_memory(address: int, count: int = 1) -> dict[str, Any]:
             return {"ok": True, "probe": str(session.probe.description), "words": words}
     except Exception as exc:
         return {"ok": False, "error": f"SWD 读取 0x{addr:08X} 失败：{exc}"}
+
+
+def write_swd_memory(address: int, value: int) -> dict[str, Any]:
+    """Write one 32-bit aligned peripheral/SRAM register over SWD and read back for verification."""
+    try:
+        from pyocd.core.helpers import ConnectHelper  # type: ignore
+    except ImportError:
+        return {"ok": False, "error": "未安装 pyocd。"}
+    addr = int(address) & ~0x3
+    val = int(value) & 0xFFFFFFFF
+    # Safety guard: refuse accidental raw writes to Flash/Option-Bytes control registers
+    if 0x52002000 <= addr <= 0x52002FFF or 0x40022000 <= addr <= 0x40023FFF:
+        return {"ok": False, "error": f"安全拦截：禁止裸写 Flash 控制寄存器 0x{addr:08X}，请使用固件烧录工具。"}
+    _LIVE_BLINKER.stop()
+    try:
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            target_override="cortex_m",
+            options={"frequency": 1_000_000, "connect_mode": "attach", "resume_on_disconnect": True},
+        )
+        if session is None:
+            return {"ok": False, "error": "未检测到在线 SWD 烧录器。"}
+        with session:
+            target = session.target
+            target.write32(addr, val)
+            readback = target.read32(addr)
+            return {
+                "ok": True,
+                "probe": str(session.probe.description),
+                "addr": f"0x{addr:08X}",
+                "written": f"0x{val:08X}",
+                "readback": f"0x{readback:08X}",
+            }
+    except Exception as exc:
+        return {"ok": False, "error": f"SWD 写入 0x{addr:08X} 失败：{exc}"}
+
+
+def run_swd_gpio_sequence(
+    mcu_part: str,
+    pins: list[dict[str, Any]],
+    frames: list[dict[str, Any]],
+    repeat: bool = True,
+) -> dict[str, Any]:
+    """Run an atomic multi-pin GPIO/LED sequence over live SWD with zero inter-pin skew."""
+    return _LIVE_BLINKER.apply_sequence(mcu_part=mcu_part, pins=pins, frames=frames, repeat=repeat)

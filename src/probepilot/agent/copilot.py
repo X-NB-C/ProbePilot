@@ -247,6 +247,12 @@ def _try_offline_hardware_intent(question: str, tool_ctx: HardwareToolContext | 
     if any(k in q for k in ("停", "关灯", "熄灭", "恢复运行")) and any(k in q for k in ("灯", "LED", "闪", "运行")):
         m_t = re.search(r"(LED\d+|P[A-K]\d{1,2})", qu)
         executed.append(execute_hardware_tool("control_led", {"target": m_t.group(1) if m_t else "", "mode": "off"}, tool_ctx))
+    elif any(k in q for k in ("流水灯", "跑马灯", "交替", "警灯", "SOS", "二进制")):
+        preset = "police_strobe" if "警灯" in q else ("sos" if "SOS" in qu else ("binary_counter" if "二进制" in q else "running_light"))
+        m_ms = re.search(r"(\d+)\s*MS", qu)
+        step_ms = int(m_ms.group(1)) if m_ms else 350
+        tool_name = "build_and_flash_led_firmware" if any(k in q for k in ("烧录", "烧进", "固件")) else "run_gpio_sequence"
+        executed.append(execute_hardware_tool(tool_name, {"preset": preset, "step_ms": step_ms}, tool_ctx))
     elif any(k in q for k in ("闪", "控灯", "点灯", "点亮", "常亮", "亮起来")):
         m_t = re.search(r"(LED\d+|P[A-K]\d{1,2})", qu)
         m_f = re.search(r"(\d+(?:\.\d+)?)\s*HZ", qu)

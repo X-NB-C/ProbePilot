@@ -14,6 +14,8 @@ autonomous, safe access to physical lab instruments & debug probes:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import tempfile
 from typing import Any, Callable
 
 from probepilot.eda.models import BoardIR
@@ -23,34 +25,40 @@ from probepilot.mcu.controller import (
     monitor_live_gpio_pin,
     probe_swd_target,
     read_swd_memory,
+    run_swd_gpio_sequence,
+    write_swd_memory,
 )
+from probepilot.mcu.firmware_gen import compile_stm32_sequence_firmware
 
 
-HARDWARE_TOOLS_SPEC_TEXT = """【你拥有真实硬件控制工具（AI Agent Tool-Calling）】
-当用户要求你控制 LED/引脚、检测芯片或片内程序、测量引脚真实闪烁频率、读取万用表电压/阻值、读取 MCU 寄存器、烧录 .hex 固件，或在原理图/EDA中定位器件时，**不要只给文字教程，直接调用工具执行真实硬件操作！**
+HARDWARE_TOOLS_SPEC_TEXT = """【你拥有真实硬件 Harness 控制工具（AI Agent Tool-Calling）】
+你不仅能读写硬件，还能直接执行**原子多引脚同步时序（真流水灯/警灯/SOS）**，甚至**免 Keil/GCC 直接在纯 Python 中编译 ARM Cortex-M 裸机机器码 `.hex` 并经 SWD 烧录进 STM32 Flash 永久运行**！
+当用户要求你做流水灯、控灯、检测芯片、测频、读写寄存器、读万用表、编译烧录固件或定位器件时，**不要推脱也不要只给教程，直接调用工具动手执行！**
 
 调用格式：在回复中输出一个或多个严格的 `<tool_call>` JSON 块（可一次调用多个工具）：
 <tool_call>{"name": "工具名", "arguments": {参数JSON}}</tool_call>
 
-可用工具清单：
-1. `probe_swd_chip` — 通过 SWD 烧录器握手芯片，读取芯片型号/内核/IDCODE 与片内 Flash 是否已有程序及运行状态。
-   参数：`{}`
-2. `control_led` — 直接通过 SWD 操控开发板 LED（零固件即可点亮/熄灭/按任意频率同步闪烁；`off` 会释放 CPU 恢复原程序运行）。
-   参数：`{"target": "LED1 或 LED2 或 PE9 或 PE10", "mode": "blink" | "on" | "off", "freq_hz": 1.0}`
-3. `monitor_gpio_pin` — 不暂停原程序，通过 SWD 实时采样引脚电平，测量片内已有固件驱动该引脚的真实闪烁频率与占空比。
+可用工具清单（10个真实硬件工具）：
+1. `probe_swd_chip` — SWD 握手芯片，读取型号/内核/IDCODE 与片内 Flash 是否已有程序及运行状态。参数：`{}`
+2. `control_led` — SWD 单灯直控（`on` 常亮 / `off` 停止并恢复原程序 / `blink` 单灯闪烁）。
+   参数：`{"target": "LED1 或 PE9", "mode": "blink" | "on" | "off", "freq_hz": 1.0}`
+3. `run_gpio_sequence` — **原子多引脚 SWD 真同步时序引擎（单时钟源、同端口一次 BSRR 原子写入、零错频零重叠！）**。用于立刻演示真流水灯、交替闪、爆闪、SOS、二进制计数或任意自定义多灯帧序列（不写 Flash，不损耗芯片，`control_led(mode="off")` 可随时停下恢复原程序）。
+   参数：`{"preset": "running_light" | "alternate" | "police_strobe" | "sos" | "binary_counter", "step_ms": 350}`
+   或自定义帧：`{"frames": [{"states": {"LED1": true, "LED2": false}, "duration_ms": 500}, {"states": {"LED1": false, "LED2": true}, "duration_ms": 500}], "repeat": true}`
+4. `build_and_flash_led_firmware` — **免 Keil / 免 GCC 裸机 ARM Cortex-M SysTick 固件编译器 + SWD 一键烧录器！**当用户明确要求“写/烧一个真流水灯固件（断电/拔线也能自己跑）”时直接调用：会在本地编译真正的 ARM Thumb-1 机器码 `.hex`（用硬件 SysTick 精确 1ms 定时），通过 pyOCD 烧进 STM32 Flash 并复位运行！
+   参数：`{"name": "led_chaser", "preset": "running_light", "step_ms": 350}`（同样支持自定义 `frames`！）
+5. `monitor_gpio_pin` — 不暂停原程序，通过 SWD 采样引脚电平，实测片内固件的真实闪烁频率与占空比。
    参数：`{"target": "LED1 或 PE9", "duration_sec": 2.0}`
-4. `read_multimeter` — 读取当前已连接的优利德 UT61E+ 实时万用表数值（电压/电阻/通断）。
-   参数：`{}`
-5. `read_swd_memory` — 非侵入读取 MCU 指定地址的 32 位寄存器值（如 GPIO IDR/ODR、RCC 时钟使能寄存器）。
-   参数：`{"address": "0x58021010", "count": 1}`
-6. `flash_firmware` — 通过 SWD (pyOCD) 将资料包里发现的 `.hex`/`.bin` 固件烧录进开发板并复位运行（仅在用户明确要求烧录时调用）。
-   参数：`{"firmware_name": "led_blink.hex"}`（留空则默认烧录列表中的第一个 .hex）
-7. `locate_component` — 在原理图或嘉立创 EDA 中高亮定位指定器件或引脚。
-   参数：`{"designator": "LED1", "pad": "1"}`
+6. `read_multimeter` — 读取当前连接的 UT61E+ 实时万用表数值。参数：`{}`
+7. `read_swd_memory` — 读取 MCU 32 位寄存器值。参数：`{"address": "0x58021010", "count": 1}`
+8. `write_swd_memory` — 写入 MCU 32 位外设寄存器并回读校验（自动拦截 Flash 控制寄存器）。参数：`{"address": "0x58021018", "value": "0x02000000"}`
+9. `flash_firmware` — 通过 SWD 烧录资料包里已有的 `.hex`/`.bin` 文件（如 `led_blink.hex`）。参数：`{"firmware_name": "led_blink.hex"}`
+10. `locate_component` — 在原理图或嘉立创 EDA 中高亮定位指定器件或引脚。参数：`{"designator": "LED1", "pad": "1"}`
 
 规则：
-- 需要动手查硬件/控灯/测表时，**直接输出 `<tool_call>...</tool_call>`**，不要提前编造执行结果！
-- 收到 `<tool_result>` 真实硬件回执后，再基于真实数据向用户简明汇报结果，不要重复调用已经成功的工具。
+- 做流水灯/交替灯时：**默认优先用 `run_gpio_sequence` 立刻在真机跑出 0 错频真流水灯**（并告知用户如需拔线永久运行可说“烧进 Flash”，即可调用 `build_and_flash_led_firmware` 编译烧录）；若用户直接说“烧一个流水灯固件”，则直接调用 `build_and_flash_led_firmware`！
+- **重要防抢占规则**：`run_gpio_sequence` 或 `control_led(mode="blink")` 启动成功后，**立刻直接汇总回复用户，不要再调用 `monitor_gpio_pin` 或 `probe_swd_chip`**（它们会抢占 SWD 并打断正在运行的灯光时序）；只有 `build_and_flash_led_firmware` / `flash_firmware` 烧录进 Flash 后，才可调用 `monitor_gpio_pin` 做脱机校验。
+- 收到 `<tool_result>` 真实硬件回执后，基于真实数据简明汇报结果，不要重复调用已成功的工具。
 """
 
 
@@ -317,6 +325,90 @@ def execute_hardware_tool(name: str, arguments: dict[str, Any], ctx: HardwareToo
             "ui_sync": {"action": "locate", "designator": des, "pad": pad},
         }
 
+    if tool == "write_swd_memory":
+        try:
+            addr = int(str(args.get("address", "0")), 0)
+            val = int(str(args.get("value", "0")), 0)
+        except Exception:
+            return {"name": tool, "arguments": args, "ok": False, "summary": "非法地址或数值", "result": {"ok": False, "error": "address/value 必须为十六进制或整数"}, "ui_sync": None}
+        res = write_swd_memory(addr, val)
+        summary = f"{res.get('addr')} <- {res.get('written')} (回读 {res.get('readback')})" if res.get("ok") else str(res.get("error", "写入失败"))
+        return {"name": tool, "arguments": {"address": f"0x{addr:08X}", "value": f"0x{val:08X}"}, "ok": bool(res.get("ok")), "summary": summary, "result": res, "ui_sync": None}
+
+    if tool in ("run_gpio_sequence", "build_and_flash_led_firmware"):
+        spec = _build_sequence_spec(ctx.ir, args)
+        if not spec["ok"]:
+            return {"name": tool, "arguments": args, "ok": False, "summary": spec["error"], "result": spec, "ui_sync": None}
+        pins = spec["pins"]
+        frames = spec["frames"]
+        preset_name = spec["preset"]
+
+        if tool == "run_gpio_sequence":
+            repeat = bool(args.get("repeat", True))
+            res = run_swd_gpio_sequence(mcu_part=mcu_part, pins=pins, frames=frames, repeat=repeat)
+            ok = bool(res.get("ok"))
+            pin_labels = ", ".join(f"{p['led']}({p['name']})" for p in pins)
+            summary = (
+                f"原子真流水 [{preset_name}] {pin_labels} · {len(frames)}帧单时钟同步运行中"
+                if ok
+                else str(res.get("reason") or res.get("error") or "SWD 时序启动失败")
+            )
+            return {
+                "name": tool,
+                "arguments": {"preset": preset_name, "pins": [p["name"] for p in pins], "frame_count": len(frames)},
+                "ok": ok,
+                "summary": summary,
+                "result": res,
+                "ui_sync": {
+                    "action": "mcu_sequence",
+                    "preset": preset_name,
+                    "pins": pins,
+                    "frame_count": len(frames),
+                    "transport": res.get("transport", "swd_live"),
+                    "message": res.get("message", summary),
+                }
+                if ok
+                else None,
+            }
+
+        # build_and_flash_led_firmware: Pure-Python Cortex-M Thumb-1 SysTick compiler + SWD flash!
+        fw_name = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(args.get("name") or f"ai_{preset_name}")).strip("_") or "ai_led_seq"
+        tmp_dir = Path(tempfile.gettempdir()) / "probepilot_generated_fw"
+        hex_out = tmp_dir / f"{fw_name}.hex"
+        try:
+            comp = compile_stm32_sequence_firmware(
+                mcu_part=mcu_part,
+                pins=pins,
+                frames=frames,
+                output_hex_path=hex_out,
+            )
+        except Exception as exc:
+            return {"name": tool, "arguments": args, "ok": False, "summary": f"裸机编译失败: {exc}", "result": {"ok": False, "error": str(exc)}, "ui_sync": None}
+
+        flash_res = flash_firmware_via_swd(
+            firmware_path=hex_out,
+            archive_member=None,
+            mcu_part=mcu_part,
+        )
+        ok = bool(flash_res.get("ok"))
+        summary = (
+            f"✅ 免Keil编译 {comp['binary_bytes']}B ARM机器码 ({fw_name}.hex) 并烧录成功！芯片已复位独立运行"
+            if ok
+            else f"已生成 {comp['binary_bytes']}B 固件，但烧录失败: {flash_res.get('error', '')}"
+        )
+        return {
+            "name": tool,
+            "arguments": {"name": f"{fw_name}.hex", "preset": preset_name, "frame_count": len(frames)},
+            "ok": ok,
+            "summary": summary,
+            "result": {
+                "ok": ok,
+                "compile": {k: v for k, v in comp.items() if k != "hex_text"},
+                "flash": flash_res,
+            },
+            "ui_sync": {"action": "mcu_flash", "data": flash_res} if ok else None,
+        }
+
     return {
         "name": tool,
         "arguments": args,
@@ -325,3 +417,90 @@ def execute_hardware_tool(name: str, arguments: dict[str, Any], ctx: HardwareToo
         "result": {"ok": False, "error": f"不支持的工具名: {tool}"},
         "ui_sync": None,
     }
+
+
+import re
+
+
+def _build_sequence_spec(ir: BoardIR, args: dict[str, Any]) -> dict[str, Any]:
+    """Normalize LLM `preset` or custom `frames` into concrete STM32 pins + frame list."""
+    leds = [l for l in ((ir.topology.leds if ir.topology else []) or []) if l.control_type == "mcu_gpio"]
+    leds.sort(key=lambda l: (l.led_designator or ""))
+    if not leds:
+        return {"ok": False, "error": "当前电路板未识别到 MCU 控制的 LED 引脚"}
+
+    pins = [
+        {
+            "led": l.led_designator,
+            "name": (l.mcu_pin_name or "").upper(),
+            "active_level": l.active_level or "low",
+            "color": l.color or "green",
+        }
+        for l in leds
+        if l.mcu_pin_name
+    ]
+    if not pins:
+        return {"ok": False, "error": "板卡 LED 缺少有效 MCU 引脚名"}
+
+    alias_to_pin: dict[str, str] = {}
+    for p in pins:
+        alias_to_pin[p["name"]] = p["name"]
+        alias_to_pin[p["led"].upper()] = p["name"]
+
+    raw_frames = args.get("frames")
+    if isinstance(raw_frames, list) and raw_frames:
+        norm_frames: list[dict[str, Any]] = []
+        for fr in raw_frames[:64]:
+            if not isinstance(fr, dict):
+                continue
+            raw_st = fr.get("states") or {}
+            mapped: dict[str, bool] = {p["name"]: False for p in pins}
+            if isinstance(raw_st, dict):
+                for k, v in raw_st.items():
+                    ku = str(k).strip().upper()
+                    pn = alias_to_pin.get(ku)
+                    if pn:
+                        mapped[pn] = bool(v)
+            dur = max(30, min(int(fr.get("duration_ms", 400)), 30_000))
+            norm_frames.append({"states": mapped, "duration_ms": dur})
+        if norm_frames:
+            return {"ok": True, "preset": str(args.get("preset") or "custom"), "pins": pins, "frames": norm_frames}
+
+    preset = str(args.get("preset") or "running_light").strip().lower()
+    try:
+        step_ms = max(40, min(int(args.get("step_ms", 400)), 10_000))
+    except (TypeError, ValueError):
+        step_ms = 400
+
+    pnames = [p["name"] for p in pins]
+    frames: list[dict[str, Any]] = []
+
+    if preset in ("police_strobe", "strobe", "警灯"):
+        p0 = pnames[0]
+        p1 = pnames[1] if len(pnames) > 1 else pnames[0]
+        for target_p in (p0, p1):
+            for _ in range(3):
+                frames.append({"states": {k: (k == target_p) for k in pnames}, "duration_ms": 75})
+                frames.append({"states": {k: False for k in pnames}, "duration_ms": 75})
+    elif preset == "sos":
+        # Morse SOS: ... --- ...
+        for d in (150, 150, 150, 450, 450, 450, 150, 150, 150):
+            frames.append({"states": {k: True for k in pnames}, "duration_ms": d})
+            frames.append({"states": {k: False for k in pnames}, "duration_ms": 150})
+        frames.append({"states": {k: False for k in pnames}, "duration_ms": 600})
+    elif preset in ("binary_counter", "counter"):
+        total = min(1 << len(pnames), 16)
+        for val in range(total):
+            frames.append({"states": {pnames[i]: bool((val >> i) & 1) for i in range(len(pnames))}, "duration_ms": step_ms})
+    elif preset in ("alternate", "pingpong", "交替"):
+        for target_p in pnames:
+            frames.append({"states": {k: (k == target_p) for k in pnames}, "duration_ms": step_ms})
+    else:
+        # Clean running_light (真流水灯): A亮 -> 全灭间隙 -> B亮 -> 全灭间隙 (or clean chasing across N LEDs)
+        for target_p in pnames:
+            frames.append({"states": {k: (k == target_p) for k in pnames}, "duration_ms": step_ms})
+        if len(pnames) >= 2:
+            # Add a crisp all-on sweep & all-off pause only if >2 LEDs; for 2 LEDs keep ultra-clean A->B->A->B!
+            pass
+
+    return {"ok": True, "preset": preset, "pins": pins, "frames": frames}
