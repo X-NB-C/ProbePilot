@@ -51,11 +51,15 @@ _POWER_VOLTAGE_PATTERNS = [
 ]
 _POWER_KEYWORDS = re.compile(r"^(VBUS|VIN|VCC|VDD|VDDA|VBAT|VSYS|VOUT|VREG|PWR|\+\d|-\d)", re.IGNORECASE)
 
-_LDO_RE = re.compile(r"(AMS1117|LM1117|ME6211|RT9013|XC6206|AP2112|SPX3819|HT7333|TLV755|LDO)", re.IGNORECASE)
+_LDO_RE = re.compile(r"(AMS1117|LM1117|LM317|LM78\d\d|LM79\d\d|ME6211|RT9013|XC6206|AP2112|SPX3819|HT7333|TLV755|LDO)", re.IGNORECASE)
 _BUCK_RE = re.compile(r"(SY8089|SY8303|TPS54|MP2315|MP1584|LM2596|XL4015|RY9121|BUCK|DC-DC)", re.IGNORECASE)
 _STM32_RE = re.compile(r"(STM32|GD32|APM32)", re.IGNORECASE)
 _ESP32_RE = re.compile(r"(ESP32|ESP8266)", re.IGNORECASE)
-_CH32_RE = re.compile(r"(CH32|ATMEGA|RP2040|NRF52)", re.IGNORECASE)
+_CH32_RE = re.compile(
+    r"(CH32|LKS32|AT32|MM32|HC32|HK32|CW32|N32G|LPC\d{3,4}|S32K|MIMXRT|ATMEGA|RP2040|NRF52|TMS320|MSP430|STC8|STC32|PIC\d{2})",
+    re.IGNORECASE,
+)
+_SWD_PIN_RE = re.compile(r"\b(SWDIO|SWCLK|SWD_IO|SWD_CLK|JTMS|JTCK|PA13_TMS|PA14_TCK)\b", re.IGNORECASE)
 
 
 def iter_records(file_path: Path) -> Iterator[RawRecord]:
@@ -1063,13 +1067,22 @@ def _extract_debug_topology(ir: BoardIR) -> DebugTopologyIR:
         px = comp.pcb.x if comp.pcb else (comp.sch_x or 0.0)
         py = comp.pcb.y if comp.pcb else (comp.sch_y or 0.0)
 
-        if _STM32_RE.search(text) or _ESP32_RE.search(text) or _CH32_RE.search(text):
+        has_swd_pins = comp.designator.upper().startswith(("U", "IC")) and any(
+            _SWD_PIN_RE.search(str(n)) for n in list(pad_nets.values()) + list(comp.pin_names.values())
+        )
+        is_generic_mcu_desc = comp.designator.upper().startswith(("U", "IC")) and any(
+            k in text.upper() for k in ("单片机", "微控制器", "MICROCONTROLLER", "CORTEX-M")
+        )
+
+        if _STM32_RE.search(text) or _ESP32_RE.search(text) or _CH32_RE.search(text) or has_swd_pins or is_generic_mcu_desc:
             if _STM32_RE.search(text):
                 family, iface = "stm32", "swd"
             elif _ESP32_RE.search(text):
                 family, iface = "esp32", "uart_usb"
+            elif "LKS32" in text.upper():
+                family, iface = "lks32", "swd"
             else:
-                family, iface = "ch32", "swd"
+                family, iface = "arm_mcu", "swd"
 
             debug_pins: dict[str, str] = {}
             vdd_nets: list[str] = []
@@ -1413,12 +1426,32 @@ def _clean_str(val: Any) -> str | None:
 
 
 def _extract_poly_points(raw_path: list[Any]) -> list[list[float]]:
-    """Extract numeric (x, y) vertices from an EasyEDA Pro POLY path array."""
+    """Extract numeric (x, y) vertices from EasyEDA Pro POLY path (`[x0,y0,'L',x1,y1,'ARC',sweep,x2,y2,...]`)."""
     pts: list[list[float]] = []
     i = 0
     n = len(raw_path)
     while i < n:
         cur = raw_path[i]
+        if isinstance(cur, str):
+            cmd = cur.strip().upper()
+            if cmd == "ARC":
+                # EasyEDA Pro ARC format: ['ARC', sweep_angle_deg, endX, endY]
+                if i + 3 < n and isinstance(raw_path[i + 2], (int, float)) and isinstance(raw_path[i + 3], (int, float)):
+                    pts.append([round(float(raw_path[i + 2]), 2), round(float(raw_path[i + 3]), 2)])
+                    i += 4
+                    continue
+                i += 1
+                continue
+            if cmd in ("CARC", "R"):
+                # Center-arc or radius token: skip non-endpoint parameters safely
+                if i + 3 < n and isinstance(raw_path[i + 2], (int, float)) and isinstance(raw_path[i + 3], (int, float)):
+                    pts.append([round(float(raw_path[i + 2]), 2), round(float(raw_path[i + 3]), 2)])
+                    i += 4
+                    continue
+                i += 1
+                continue
+            i += 1
+            continue
         if isinstance(cur, (int, float)) and i + 1 < n and isinstance(raw_path[i + 1], (int, float)):
             pts.append([round(float(cur), 2), round(float(raw_path[i + 1]), 2)])
             i += 2

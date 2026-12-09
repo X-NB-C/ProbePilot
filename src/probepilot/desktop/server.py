@@ -696,10 +696,19 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         client = EasyEdaCliClient()
                         sid = ir.live_session_id if ir is not None else None
                         proj_file = ir.eprj3_file if ir is not None else ""
-                        if not sid and not proj_file:
+                        if not sid:
                             alive = client.list_alive_sessions()
                             if alive:
-                                sid = str(alive[0].get("sessionId") or "")
+                                want = (ir.project_name if ir else "").lower().replace("prodoc_", "")
+                                matched = next(
+                                    (
+                                        s
+                                        for s in alive
+                                        if want and (want[:12] in str(s.get("title") or "").lower() or str(s.get("title") or "").lower()[:12] in want)
+                                    ),
+                                    alive[0],
+                                )
+                                sid = str(matched.get("sessionId") or "")
                         if not sid and not proj_file:
                             self._send_json({"ok": False, "error": "请先加载或同步一个工程"}, status=400)
                             return
@@ -725,10 +734,19 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, workspace_root: Pat
                         client = EasyEdaCliClient()
                         sid = ir.live_session_id if ir is not None else None
                         proj_file = ir.eprj3_file if ir is not None else ""
-                        if not sid and not proj_file:
+                        if not sid:
                             alive = client.list_alive_sessions()
                             if alive:
-                                sid = str(alive[0].get("sessionId") or "")
+                                want = (ir.project_name if ir else "").lower().replace("prodoc_", "")
+                                matched = next(
+                                    (
+                                        s
+                                        for s in alive
+                                        if want and (want[:12] in str(s.get("title") or "").lower() or str(s.get("title") or "").lower()[:12] in want)
+                                    ),
+                                    alive[0],
+                                )
+                                sid = str(matched.get("sessionId") or "")
                         if not sid and not proj_file:
                             self._send_json({"ok": False, "error": "请先加载或同步一个工程"}, status=400)
                             return
